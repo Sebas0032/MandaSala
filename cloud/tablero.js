@@ -148,8 +148,13 @@ class Publicador {
     const marca = `<!-- tablero-cuenta-${this.cuenta} -->`, body = (marca + '\n' + md).slice(0, 60000);
     try {
       if (!this.id) {
-        const cs = await api(this.token, 'GET', `/repos/${this.repo}/issues/${this.issue}/comments?per_page=100`);
-        const c = (cs || []).find(x => (x.body || '').startsWith(marca));
+        const url = `/repos/${this.repo}/issues/${this.issue}/comments?per_page=100`;
+        let c;
+        for (let pagina = 1; ; pagina++) {
+          const cs = await api(this.token, 'GET', pagina === 1 ? url : url + '&page=' + pagina) || [];
+          c = cs.find(x => (x.body || '').startsWith(marca));
+          if (c || cs.length < 100) break;
+        }
         if (!c) { this.id = (await api(this.token, 'POST', `/repos/${this.repo}/issues/${this.issue}/comments`, { body })).id; return true; }
         this.id = c.id;
       }

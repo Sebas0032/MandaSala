@@ -49,6 +49,11 @@
   <div class="hero"><div class="logo-caja"><span class="halo"></span><img src="icono.svg" alt="" class="logo"></div><h1>Bot <span>ED</span></h1><p class="saludo">Hola de nuevo 👋</p><p id="abrir-repo" class="repo-chip"></p></div>
   <form id="f-abrir" class="tarjeta centro vidrio">
     <label>Tu clave del panel <span class="con-ojo"><input name="clave" type="password" required autocomplete="current-password" enterkeyhint="go"><button type="button" class="ojo" aria-label="Ver la clave">👁</button></span></label>
+    <details class="ayuda" id="renovar-token">
+      <summary>Actualizar token de GitHub</summary>
+      <p>Escribe tu clave habitual arriba, pega el token nuevo y pulsa Abrir. El panel conservará tu lista y tus ajustes.</p>
+      <label>Token nuevo de GitHub <input name="tokenNuevo" type="password" autocomplete="off" spellcheck="false"></label>
+    </details>
     <button class="btn grande brillo" type="submit">🔓 Abrir</button>
     <p class="error" id="e-abrir"></p>
   </form>

@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.js",
     "check": "node build.js --check",
-    "test": "node tools/regresion.js && node tools/probar-banco-tablero.js"
+    "test": "node tools/regresion.js && node tools/probar-banco-tablero.js && node tools/panel-prueba/cursos.test.js"
   },
   "devDependencies": {
     "jsdom": "^24.1.3"

@@ -1275,17 +1275,18 @@
     static get() { try { return JSON.parse(localStorage.getItem(K_PROGRESS) || 'null'); } catch (e) { return null; } }
     static set(m) { try { localStorage.setItem(K_PROGRESS, JSON.stringify(m)); } catch (e) {} }
     static isPage() { return /#\/MyProgress/i.test(location.href) || !!qv('.myProgress__main'); }
+    static idActual() { return (location.hash.match(/\/MyProgress\/Course\/(\d+)/i) || [])[1] || null; }
 
     // URL de My Progress a partir del Home (id del curso en la clase del carrusel: BSslide--523991431)
     static url() {
-      const el = qa('[class*="BSslide--"]')[0];
-      const id = el && (el.className.match(/BSslide--(\d+)/) || [])[1];
+      const id = TestSweep.cursoId();
       return id ? location.href.split('#')[0] + '#/MyProgress/Course/' + id + '/Unit/' : null;
     }
     static async ir() {
+      const u = this.url();
+      if (u) { location.href = u; return !!(await waitFor(() => this.isPage(), 8000, 300)); }
       const b = qa('a, button, div, span').filter(e => vis(e) && /^(my progress|mi progreso)$/i.test(txt(e)) && !e.children.length)[0];
       if (b) { click(b); if (await waitFor(() => this.isPage(), 6000, 300)) return true; }
-      const u = this.url(); if (u) { location.href = u; return !!(await waitFor(() => this.isPage(), 8000, 300)); }
       return false;
     }
 
@@ -1401,6 +1402,12 @@
     // Lo llama MainEngine.step() al principio, dentro del área de lecciones. null = sigue el flujo normal.
     static async lessonStep() {
       const s = this.get(); if (!s || !s.active) return null;
+      if (s.listarCursos || (s.cursoPedido && !s.cursoConfirmado)) {
+        s.homeUrl ||= location.origin + '/upbstacruz#/home';
+        this.set(s);
+        return await this.irHome();
+      }
+      if (s.autoCurso) return null;
       // NUEVO v21.11: Unit Test en curso (buscarlo en el desplegable o dejar correr el test)
       if (s.ut && s.ut.actual) { const r = await UnitTests.enLeccion(s); if (r !== undefined) return r; }
       if (s.mode === 'completar') return await this.completarStep(s);   // NUEVO v21.3
@@ -1467,15 +1474,31 @@
       const num = sel => { const m = txt(q(sel)).match(/(\d{1,3})\s*%/); return m ? +m[1] : null; };
       return { completion: num('.home__studentWidgetCompletion'), avg: num('.home__studentWidgetTestScores'), curso: this.curso() };
     }
+    static tituloHome() {
+      const activo = qv('.carousel-item.active, .BSslide.active, .swiper-slide-active, .slick-current');
+      const nombre = activo && (qv('.home__courseTitle, [class*="courseTitle" i], [class*="courseName" i]', activo) ||
+        qv('h1, h2, h3', activo));
+      const visible = e => vis(e) && txt(e) &&
+        !e.closest('.carousel-item:not(.active), .ng-hide, [aria-hidden="true"], [hidden]');
+      if (nombre && visible(nombre)) return nombre;
+      return qa('.home__courseTitle, [class*="arousel"] [class*="courseTitle" i], [class*="BSslide"] h1, [class*="BSslide"] h2')
+        .find(visible) || qa('h1, h2, h3').find(e => visible(e) &&
+        /\b(?:UPB|TOEIC|Beginners|Basic|Intermediate|Advanced|Elementary|Level)\b/i.test(txt(e))) || null;
+    }
+    static cursoId() {
+      const titulo = this.tituloHome();
+      if (!titulo) return null;
+      const activo = titulo.closest('.carousel-item.active, .swiper-slide-active, .slick-current');
+      const slide = titulo.closest('[class*="BSslide--"]') || (activo && q('[class*="BSslide--"]', activo));
+      return slide ? (String(slide.className).match(/BSslide--(\d+)/) || [])[1] || null : null;
+    }
     // NUEVO v21.12 — Roy (02/11): Hugo vio en el Home "UPB Beginners 1" (51 %) y creyó que se había borrado todo; el bot
     // trabajó en "UPB Beginners 2" (97 %). El Home tiene un carrusel con los cursos (flechas ‹ ›). Ahora el bot anota
     // en qué curso trabaja (registro y resumen).
     static curso() {
       const c = txt(q('.learning__dropDownList_courseName'));
       if (c) return c;
-      const t = qa('[class*="BSslide"] h1, [class*="BSslide"] h2, [class*="arousel"] h1, [class*="arousel"] h2, h1, h2').filter(vis).map(e => txt(e))
-        .find(x => x && x.length < 60 && /UPB|Beginners|Basic|Intermediate|Advanced|Elementary|Pre-?Intermediate|Level/i.test(x));
-      return t || null;
+      return txt(this.tituloHome()) || null;
     }
     static unidades() {
       return qa('.home__unitW--notLocked').map(u => ({ el: u, n: +((txt(q('.home__detailsNumber', u)).match(/\d+/) || [0])[0]),
@@ -1537,39 +1560,110 @@
     // flecha › al siguiente curso que no hizo en esta corrida y lo hace entero. El nombre del curso se VERIFICA después de
     // cada flecha; si ninguna flecha cambia el curso → reporte con el HTML del carrusel (para afinarlo) y termina.
     // Las clases de las flechas no se conocen (no hay dump del carrusel): se prueban candidatas, de a una.
-    static flechasCurso() {
-      const titulo = qa('h1, h2, h3').filter(vis).find(e => /UPB|Beginners|Basic|Intermediate|Advanced|Elementary|Level/i.test(txt(e)) && txt(e).length < 60);
+    static flechasCurso(direccion = 'next') {
+      const titulo = this.tituloHome();
+      const zonaCurso = titulo && titulo.closest('[class*="arousel"], [class*="slider" i], [class*="swiper"]');
+      const zonaControl = zonaCurso && (zonaCurso.closest('.carousel, .home__carousel') || zonaCurso);
+      const anteriores = direccion === 'prev';
+      const selector = anteriores
+        ? '.carousel-control-prev, [data-slide="prev"], [data-bs-slide="prev"], .swiper-button-prev, .slick-prev'
+        : '.carousel-control-next, [data-slide="next"], [data-bs-slide="next"], .swiper-button-next, .slick-next';
+      const disponible = e => vis(e) && !e.closest('[disabled], [aria-disabled="true"], [aria-hidden="true"], .swiper-button-disabled, .slick-disabled, .ng-hide, [hidden]');
+      const controles = qa(selector, zonaControl || document).filter(disponible);
+      if (controles.length) return controles;
       const tr = titulo ? titulo.getBoundingClientRect() : null;
       const cls = e => ((typeof e.className === 'string' ? e.className : '') + ' ' + (e.id || '') + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).toLowerCase();
-      const zona = qa('[class*="arousel"], [class*="BSslide"], [class*="slider" i], [class*="slick"], [class*="swiper"]').filter(vis);
-      const todos = [...new Set([...zona.flatMap(z => qa('a, button, span, i, div, li', z)), ...qa('[class*="arrow" i], [class*="chevron" i], [class*="next" i], [class*="right" i]')])].filter(e => vis(e) && !e.closest('#ed-autopilot-hud, .sitemenu, header'));
+      const zona = zonaControl || (titulo && titulo.closest('[class*="BSslide"]')?.parentElement);
+      if (!zona) return [];
+      const todos = qa('a, button, [role="button"], span, i, div, li', zona).filter(e => disponible(e) && !e.closest('#ed-autopilot-hud, .sitemenu, header'));
       const r = e => e.getBoundingClientRect();
       const chico = e => r(e).width < 140 && r(e).height < 140;
-      const porClase = todos.filter(e => chico(e) && /next|right|forward|siguiente|derecha/.test(cls(e)) && !/prev|left|back|izq/.test(cls(e)));
-      const porLugar = tr ? todos.filter(e => chico(e) && !porClase.includes(e) && Math.abs((r(e).top + r(e).height / 2) - (tr.top + tr.height / 2)) < 220 && r(e).left > tr.right && txt(e).replace(/[›>❯→\s]/g, '').length === 0) : [];
+      const der = /next|right|forward|siguiente|derecha/, izq = /prev|left|back|anterior|izq/;
+      const porClase = todos.filter(e => chico(e) && (anteriores ? izq : der).test(cls(e)) && !(anteriores ? der : izq).test(cls(e)));
+      const porLugar = tr ? todos.filter(e => chico(e) && !porClase.includes(e) && Math.abs((r(e).top + r(e).height / 2) - (tr.top + tr.height / 2)) < 220 &&
+        (anteriores ? r(e).right < tr.left : r(e).left > tr.right) && (anteriores ? /^[‹<❮←]$/ : /^[›>❯→]$/).test(txt(e))) : [];
       const lejos = e => (tr ? Math.abs(r(e).top - tr.top) : 0);
       return [...porClase.sort((a, b) => lejos(a) - lejos(b)), ...porLugar.sort((a, b) => lejos(a) - lejos(b))].slice(0, 8);
     }
-    static async cambiarCurso() {
+    static async cambiarCurso(direccion = 'next') {
       const antes = this.curso();
-      for (const f of this.flechasCurso()) {
+      for (const f of this.flechasCurso(direccion)) {
         if (await press(f, () => { const c = this.curso(); return !!c && c !== antes; }, 2500)) { await sleep(1500); return this.curso(); }
       }
       return null;
     }
-    // en el Home: si el bot está trabajando en otro curso (s.cursoObjetivo) y el carrusel muestra otro → girarlo
-    static async asegurarCurso(s) {
-      if (!s.cursoObjetivo || this.curso() === s.cursoObjetivo || !this.curso()) return null;
-      const vistos = new Set([this.curso()]);
-      for (let k = 0; k < 6; k++) {
-        const c = await this.cambiarCurso();
-        if (!c || vistos.has(c) && c !== s.cursoObjetivo) break;
-        vistos.add(c);
-        if (c === s.cursoObjetivo) { log('🎠 Carrusel del Home → curso', c); return { did: 'curso_elegido', curso: c }; }
+    static botonInicioCurso() {
+      const candidatos = qav('.carouselStartBtnW a, .carouselStartBtnW button, .carouselStartBtnW');
+      const titulo = this.tituloHome();
+      const slide = titulo && titulo.closest('.carousel-item, [class*="BSslide--"], .swiper-slide, .slick-slide');
+      const visibles = candidatos.filter(e => (!slide || slide.contains(e)) &&
+        !e.closest('.carousel-item:not(.active), .ng-hide, [aria-hidden="true"], [hidden]'));
+      return visibles.find(e => e.matches('a, button')) || visibles[0];
+    }
+    static async recorrerCarrusel(objetivo = '') {
+      const actual = await waitFor(() => this.curso(), 12000, 300);
+      if (!actual) return { encontrado: false, cursos: [] };
+      const cursos = new Map([[norm(actual), actual]]);
+      const buscado = norm(objetivo);
+      if (buscado === norm(actual)) return { encontrado: true, cursos: [...cursos.values()] };
+      for (const direccion of ['next', 'prev']) {
+        const vistos = new Set([norm(this.curso())]);
+        for (let k = 0; k < 30; k++) {
+          const c = await this.cambiarCurso(direccion);
+          if (!c || vistos.has(norm(c))) break;
+          vistos.add(norm(c));
+          cursos.set(norm(c), c);
+          if (norm(c) === buscado) return { encontrado: true, cursos: [...cursos.values()] };
+        }
+        if (direccion === 'next' && cursos.size > 1 && norm(this.curso()) === norm(actual)) break;
       }
-      if (this.curso() === s.cursoObjetivo) return { did: 'curso_elegido', curso: s.cursoObjetivo };
-      Reporter.capture('home_no_encuentro_el_curso', { quiero: s.cursoObjetivo, veo: this.curso(), carrusel: this.htmlCarrusel() });
-      s.cursoObjetivo = null; this.set(s);   // sigue con el curso que muestra el Home
+      return { encontrado: false, cursos: [...cursos.values()] };
+    }
+    static terminarCursos(s, did, errorCurso = null) {
+      if (errorCurso) {
+        s.errorCurso = errorCurso;
+        Reporter.capture(did, { curso: s.cursoPedido, cursos: s.cursos, carrusel: this.htmlCarrusel() });
+      }
+      Object.assign(s, { active: false, fin: new Date().toISOString() });
+      this.set(s);
+      window.__ed.stop();
+      if (errorCurso) log(errorCurso);
+      else log('🎠 Cursos disponibles:', s.cursos);
+      return { did, cursos: s.cursos || [] };
+    }
+    static async asegurarCurso(s) {
+      const objetivo = s.cursoPedido || s.cursoObjetivo;
+      if (s.listarCursos) {
+        s.cursos = (await this.recorrerCarrusel()).cursos;
+        return this.terminarCursos(s, 'cursos_detectados', s.cursos.length ? null : 'No pude leer los cursos del carrusel de English Discoveries.');
+      }
+      if (!objetivo) return null;
+      const previo = this.curso();
+      const resultado = await this.recorrerCarrusel(objetivo);
+      if (resultado.encontrado) {
+        if (s.cursoPedido) {
+          const curso = this.curso();
+          const id = this.cursoId();
+          if (s.cursoConfirmado && s.cursoId && id && id !== s.cursoId) {
+            return this.terminarCursos(s, 'curso_distinto', 'El curso visible tiene un identificador distinto al que se eligió.');
+          }
+          Object.assign(s, { cursoConfirmado: true, cursoObjetivo: curso, cursoId: id || s.cursoId || null });
+          const widgets = this.leerWidgets();
+          if (!s.widgets || s.widgets.curso !== curso || !s.mapaHecho) s.widgets = widgets;
+          this.set(s);
+        }
+        if (norm(previo) !== norm(objetivo)) {
+          log('🎠 Carrusel del Home → curso', this.curso());
+          return { did: 'curso_elegido', curso: this.curso() };
+        }
+        return null;
+      }
+      if (s.cursoPedido) {
+        s.cursos = resultado.cursos;
+        return this.terminarCursos(s, 'home_no_encuentro_el_curso', 'English Discoveries no mostró el curso elegido: ' + s.cursoPedido);
+      }
+      Reporter.capture('home_no_encuentro_el_curso', { quiero: objetivo, veo: this.curso(), carrusel: this.htmlCarrusel() });
+      s.cursoObjetivo = null; this.set(s);
       return null;
     }
     static htmlCarrusel() {
@@ -1578,20 +1672,23 @@
     }
     // al terminar un curso: ¿hay otro en el carrusel que no se hizo en esta corrida? → empezar con ese (y true)
     static async otroCurso(s) {
-      if (CFG.todosLosCursos === false) return null;
+      if (CFG.todosLosCursos === false || s.cursoPedido) return null;
       const actual = this.curso();
       if (!actual) return null;
       s.cursosHechos = [...new Set([...(s.cursosHechos || []), actual])]; this.set(s);
-      const vistos = new Set([actual]);
-      for (let k = 0; k < 6; k++) {
-        const c = await this.cambiarCurso();
-        if (!c) { if (k === 0 && this.flechasCurso().length) Reporter.capture('home_flecha_no_cambia_el_curso', { curso: actual, carrusel: this.htmlCarrusel() }); break; }
-        if (vistos.has(c)) break;   // dio la vuelta: no hay más cursos
-        vistos.add(c);
-        if (!s.cursosHechos.includes(c)) {
+      const hechos = new Set(s.cursosHechos.map(norm));
+      for (const direccion of ['next', 'prev']) {
+        const vistos = new Set([norm(this.curso())]);
+        for (let k = 0; k < 30; k++) {
+          const c = await this.cambiarCurso(direccion);
+          if (!c || vistos.has(norm(c))) break;
+          vistos.add(norm(c));
+          if (hechos.has(norm(c))) continue;
           const s2 = this.get();
           Object.assign(s2, { active: true, mode: s2.modoInicial || (s2.testsHechos ? 'completar' : s2.mode), phase: 'home', unitsDone: [], lessonsDone: [], objHechos: [], objetivos: null, resultados: [], testsHechos: false,
-            mapaHecho: false, sinMapa: false, ut: null, cursoObjetivo: c, cursosHechos: s.cursosHechos, inicio: new Date().toISOString(), fin: null });
+            mapaHecho: false, sinMapa: false, ut: null, repaso: false, repasoHecho: false, verificado: false, widgets: this.leerWidgets(),
+            cursoObjetivo: c, cursosHechos: s.cursosHechos, inicio: new Date().toISOString(), fin: null });
+          ProgressMap.set(null);
           if (s2.mode !== 'completar' && s2.mode !== 'tests') s2.mode = 'completar';
           this.set(s2);
           log('🎠 Curso "' + actual + '" terminado → sigo con "' + c + '" (Hugo: "hazlo todo")');
@@ -1798,11 +1895,20 @@
       if (/#\/login/i.test(location.href) || qv('input[name="userName"]')) return { did: 'esperando_login' };   // sin sesión: no anotar fallos
       // NUEVO v21.8 — My Progress: leer el mapa (unidades, lecciones, Last Test Score) y volver al Home
       if (ProgressMap.isPage()) {
+        if (s.listarCursos || (s.cursoPedido && !s.cursoConfirmado)) {
+          s.homeUrl ||= location.href.split('#')[0] + '#/home';
+          this.set(s);
+          return await this.irHome();
+        }
+        const idMapa = ProgressMap.idActual();
+        if (s.cursoPedido && s.cursoId && idMapa && idMapa !== s.cursoId) {
+          return this.terminarCursos(s, 'progreso_curso_distinto', 'My Progress abrió un curso distinto al elegido.');
+        }
         if (s.mapaHecho) { const r = await UnitTests.enMyProgress(s); if (r) return r; }   // NUEVO v21.11
         const homeUrl = s.homeUrl || location.href.split('#')[0] + '#/home';
         if (!s.mapaHecho) {
           const mapa = await ProgressMap.leer();
-          Object.assign(s, { mapaHecho: true, sinMapa: !mapa.unidades.length, objetivos: ProgressMap.testsBajos(mapa).filter(o => o.leccion > 0), objHechos: s.objHechos || [], phase: 'home', homeUrl, widgets: mapa.widgets.completion != null ? mapa.widgets : s.widgets });
+          Object.assign(s, { mapaHecho: true, sinMapa: !mapa.unidades.length, objetivos: ProgressMap.testsBajos(mapa).filter(o => o.leccion > 0), objHechos: s.objHechos || [], phase: 'home', homeUrl, widgets: mapa.widgets.completion != null ? { ...mapa.widgets, curso: s.cursoObjetivo || s.widgets?.curso } : s.widgets });
           this.set(s);
           if (!mapa.unidades.length) Reporter.capture('my_progress_sin_unidades');
         }
@@ -1814,11 +1920,23 @@
       if (/#\/home/i.test(location.href) || qv('.home__unitW')) {
         s.homeUrl = location.href.split('#')[0] + '#/home'; this.set(s);
         // NUEVO v21.16: trabajando en otro curso del carrusel → que el Home muestre ESE curso antes de nada
-        if (s.cursoObjetivo) { const r = await this.asegurarCurso(s); if (r) return r; }
+        if (s.cursoObjetivo || s.cursoPedido || s.listarCursos) { const r = await this.asegurarCurso(s); if (r) return r; }
+        if (s.autoCurso) {
+          const btn = await waitFor(() => this.botonInicioCurso(), 8000, 250);
+          if (!btn) return this.terminarCursos(s, 'curso_sin_boton_inicio', 'No encontré el botón Start o Continue para el curso elegido.');
+          click(btn);
+          await sleep(5000);
+          return { did: 'curso_continuar', curso: s.cursoObjetivo };
+        }
         // NUEVO v21.8: antes de nada, leer My Progress (una vez por fase); si no se puede, se sigue sin mapa
         if (!s.mapaHecho && !s.sinMapa) {
           if (await ProgressMap.ir()) return { did: 'voy_a_my_progress' };
+          if (s.auditoria) return this.terminarCursos(s, 'no_pude_abrir_my_progress', 'No pude abrir My Progress para revisar la cuenta.');
           s.sinMapa = true; this.set(s); Reporter.capture('no_pude_abrir_my_progress');
+        }
+        if (s.cursoPedido && !s.mapaHecho && !this.unidades().length) {
+          const unidades = await waitFor(() => this.unidades().length > 0, 12000, 300);
+          if (!unidades) return this.terminarCursos(s, 'curso_sin_unidades', 'El curso elegido no mostró unidades disponibles.');
         }
         // NUEVO v21.11: un Unit Test a medio camino (buscándolo o recién salido de él)
         if (s.ut && s.ut.actual) { const r = await UnitTests.enHome(s, s.mode === 'completar'); if (r) return r; }
@@ -4550,6 +4668,9 @@
     completar() { TestSweep.startCompletar(); return this.auto(); },   // NUEVO v21.3: todo el curso + tests < 100
     barrerStop: () => TestSweep.stop(),
     barrerEstado: () => { const s = TestSweep.get(); console.table((s && s.resultados) || []); return s; },
+    cursoVisible: () => TestSweep.curso(),
+    progresoHome: () => TestSweep.leerWidgets(),
+    seleccionarCurso: async nombre => (await TestSweep.recorrerCarrusel(nombre)).encontrado,
     stop() { this._running = false; try { localStorage.removeItem('ed:running:v1'); } catch (e) {} hud && hud.render(); },   // AJUSTADA v21.1
 
     // Un solo paso (para depurar)

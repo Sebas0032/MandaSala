@@ -18,17 +18,18 @@ class ProgressMap {
   static get() { try { return JSON.parse(localStorage.getItem(K_PROGRESS) || 'null'); } catch (e) { return null; } }
   static set(m) { try { localStorage.setItem(K_PROGRESS, JSON.stringify(m)); } catch (e) {} }
   static isPage() { return /#\/MyProgress/i.test(location.href) || !!qv('.myProgress__main'); }
+  static idActual() { return (location.hash.match(/\/MyProgress\/Course\/(\d+)/i) || [])[1] || null; }
 
   // URL de My Progress a partir del Home (id del curso en la clase del carrusel: BSslide--523991431)
   static url() {
-    const el = qa('[class*="BSslide--"]')[0];
-    const id = el && (el.className.match(/BSslide--(\d+)/) || [])[1];
+    const id = TestSweep.cursoId();
     return id ? location.href.split('#')[0] + '#/MyProgress/Course/' + id + '/Unit/' : null;
   }
   static async ir() {
+    const u = this.url();
+    if (u) { location.href = u; return !!(await waitFor(() => this.isPage(), 8000, 300)); }
     const b = qa('a, button, div, span').filter(e => vis(e) && /^(my progress|mi progreso)$/i.test(txt(e)) && !e.children.length)[0];
     if (b) { click(b); if (await waitFor(() => this.isPage(), 6000, 300)) return true; }
-    const u = this.url(); if (u) { location.href = u; return !!(await waitFor(() => this.isPage(), 8000, 300)); }
     return false;
   }
 

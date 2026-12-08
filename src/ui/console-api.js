@@ -59,6 +59,9 @@ window.__ed = {
   completar() { TestSweep.startCompletar(); return this.auto(); },   // NUEVO v21.3: todo el curso + tests < 100
   barrerStop: () => TestSweep.stop(),
   barrerEstado: () => { const s = TestSweep.get(); console.table((s && s.resultados) || []); return s; },
+  cursoVisible: () => TestSweep.curso(),
+  progresoHome: () => TestSweep.leerWidgets(),
+  seleccionarCurso: async nombre => (await TestSweep.recorrerCarrusel(nombre)).encontrado,
   stop() { this._running = false; try { localStorage.removeItem('ed:running:v1'); } catch (e) {} hud && hud.render(); },   // AJUSTADA v21.1
 
   // Un solo paso (para depurar)

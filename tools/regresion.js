@@ -14,6 +14,7 @@
    de que cambiaste algo que no pretendías.
    ===================================================================== */
 const { JSDOM } = require('jsdom');
+const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const CODE = fs.readFileSync(path.join(__dirname, '..', 'dist', 'ed-autopilot.js'), 'utf8');
@@ -856,9 +857,74 @@ async function run(code, fixture, ls, opts = {}) {
   const out = { kind, r: JSON.stringify(r), trace: trace.join(' | '), ls: w.localStorage.getItem('ed:testAns:v2') };
   // NUEVO v21.11: la pantalla puede comprobar algo más (p. ej. qué trae el reporte); solo si define verificar()
   if (opts.verificar) { try { out.v = opts.verificar(w); } catch (e) { out.v = 'ERR ' + e.message; } }
+  dom.window.close();
   return out;
 }
+async function probarSelectorCursos() {
+  const toeic = 'TOEIC® Official Learning and Preparation Course 1 – preparación en inglés';
+  const nombres = ['UPB Beginners 2', toeic, 'UPB Intermediate 1'];
+  const home = 'https://ed.engdis.com/upbstacruz#/home';
+  const html = `<div class="home__carousel carousel">${nombres.map((n, i) =>
+    `<div class="carousel-item BSslide--${100 + i}${i === 0 ? ' active' : ''}">
+      <h2 class="home__courseTitle">${n}</h2><div class="carouselStartBtnW"><button>Start</button></div></div>`).join('')}
+    <button class="carousel-control-prev">‹</button><button class="carousel-control-next">›</button></div>` +
+    HOME_HTML([[1, 'Buying and Selling', true]], 100, 100);
+  const montar = (w, inicial) => {
+    const d = w.document, slides = [...d.querySelectorAll('.carousel-item')];
+    const prev = d.querySelector('.carousel-control-prev'), next = d.querySelector('.carousel-control-next');
+    let i;
+    const cambiar = n => {
+      i = n;
+      slides.forEach((s, j) => s.classList.toggle('active', i === j));
+      prev.disabled = i === 0;
+      next.disabled = i === slides.length - 1;
+      const progreso = d.querySelector('.home__studentWidgetCompletion .home__studentWidgetData');
+      progreso.textContent = i === 0 ? '100%' : '0%';
+    };
+    prev.onclick = () => cambiar(i - 1);
+    next.onclick = () => cambiar(i + 1);
+    slides.forEach((s, j) => { s.querySelector('button').onclick = () => { w.location.hash = '#/learningArea/' + j; }; });
+    cambiar(inicial);
+  };
+  const probar = async (extra, inicial, steps = 1, url = home) =>
+    run(CODE, html, { 'ed:sweep:v1': JSON.stringify({ active: true, mode: 'completar', phase: 'home', lessonsDone: [], unitsDone: [], resultados: [], ...extra }) }, {
+      url, steps, setup: w => montar(w, inicial),
+      verificar: w => ({ estado: JSON.parse(w.localStorage.getItem('ed:sweep:v1')), hash: w.location.hash })
+    });
+
+  const listado = await probar({ listarCursos: true }, 1);
+  assert.deepEqual(new Set(listado.v.estado.cursos), new Set(nombres));
+  assert.equal(listado.v.estado.active, false);
+  assert(!listado.trace.includes('Start'));
+  assert.equal(listado.v.hash, '#/home');
+
+  const seleccionado = await probar({ cursoPedido: toeic }, 0, 2);
+  assert.equal(seleccionado.v.estado.cursoObjetivo, toeic);
+  assert.equal(seleccionado.v.estado.widgets.completion, 0);
+  assert.equal(seleccionado.v.hash, '#/MyProgress/Course/101/Unit/');
+
+  const terminado = await probar({
+    cursoPedido: toeic, cursoConfirmado: true, cursoId: '101', sinMapa: true,
+    verificado: true, repasoHecho: true, testsHechos: true
+  }, 1);
+  assert.equal(terminado.v.estado.active, false);
+  assert.equal(JSON.parse(terminado.r).did, 'completar_fin');
+  assert(!terminado.trace.includes('carousel-control-next'));
+
+  const auto = await probar({ cursoPedido: toeic, autoCurso: true }, 2, 2);
+  assert.equal(auto.v.hash, '#/learningArea/1');
+  const ausente = await probar({ cursoPedido: 'Curso inexistente' }, 0);
+  assert.equal(ausente.v.estado.active, false);
+  assert.match(ausente.v.estado.errorCurso, /Curso inexistente/);
+  assert.equal(ausente.v.hash, '#/home');
+  assert(!ausente.trace.includes('Start'));
+  const malMapa = await probar({ cursoPedido: toeic, cursoId: '101', cursoConfirmado: true }, 0, 1,
+    'https://ed.engdis.com/upbstacruz#/MyProgress/Course/100/Unit/');
+  assert.match(malMapa.v.estado.errorCurso, /distinto/);
+  console.log('✓ selector: catálogo, TOEIC, avance por curso y parada si el curso no coincide');
+}
 (async () => {
+  await probarSelectorCursos();
   const actual = {};
   for (const [name, fx] of Object.entries(FIX)) actual[name] = typeof fx === 'string'
     ? await run(CODE, fx, name === 'replay' ? LS_REPLAY : null)

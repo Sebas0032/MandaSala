@@ -31,10 +31,14 @@ on:
         description: 'Qué cuentas correr: 1 · 2,3 (líneas de ED_CUENTAS) · NORE (secret ED_CUENTA_NORE) · todas'
         default: 'todas'
       modo:
-        description: 'completar = todo el curso y luego tests < 100 · barrer = solo tests < 100 · explorar = recorre TODAS las unidades y cataloga el nivel (sin tests) · auditoria = solo lee My Progress · auto = sigue la lección actual'
+        description: 'completar · barrer · explorar · auditoria (lee My Progress) · auto (sigue la lección) · cursos (lista los cursos disponibles)'
         type: choice
-        options: [completar, barrer, explorar, auditoria, auto]
+        options: [completar, barrer, explorar, auditoria, auto, cursos]
         default: completar
+      curso:
+        description: 'Título exacto del curso que se va a usar. Vacío para la selección automática.'
+        required: false
+        default: ''
       minutos:
         description: 'Minutos de trabajo (máx. 330)'
         default: '330'
@@ -180,6 +184,7 @@ jobs:
           ED_USER_S4: ${{ secrets[format('ED_USER_{0}', matrix.grupo.c4)] }}
           ED_PASS_S4: ${{ secrets[format('ED_PASS_{0}', matrix.grupo.c4)] }}
           MODO: ${{ github.event.inputs.modo || 'completar' }}
+          CURSO: ${{ inputs.curso }}
           MINUTOS: ${{ github.event.inputs.minutos || '330' }}
           RITMO: ${{ github.event.inputs.ritmo || '5' }}
       - name: Separar las memorias para guardarlas
@@ -292,11 +297,12 @@ jobs:
         continue-on-error: true
         run: |
           S="$(cat seguir.txt 2>/dev/null || true)"; C="${CADENA:-0}"
-          if [ -n "$S" ] && [ "$C" -lt 3 ]; then gh workflow run nube.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f cuentas="$S" -f modo="$MODO" -f minutos="$MINUTOS" -f ritmo="$RITMO" -f por_maquina="$PORM" -f cadena="$((C+1))"; echo "Relanzadas: $S (vuelta $((C+1)))"; fi
+          if [ -n "$S" ] && [ "$C" -lt 3 ]; then gh workflow run nube.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f cuentas="$S" -f modo="$MODO" -f curso="$CURSO" -f minutos="$MINUTOS" -f ritmo="$RITMO" -f por_maquina="$PORM" -f cadena="$((C+1))"; echo "Relanzadas: $S (vuelta $((C+1)))"; fi
         env:
           GH_TOKEN: ${{ github.token }}
           CADENA: ${{ github.event.inputs.cadena || '0' }}
           MODO: ${{ github.event.inputs.modo || 'completar' }}
+          CURSO: ${{ inputs.curso }}
           MINUTOS: ${{ github.event.inputs.minutos || '330' }}
           RITMO: ${{ github.event.inputs.ritmo || '5' }}
           PORM: ${{ github.event.inputs.por_maquina || '3' }}

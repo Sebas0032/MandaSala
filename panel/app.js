@@ -19,7 +19,7 @@
   // para probar en la PC: ?api=http://localhost:8767 (solo desde localhost)
   const qs = new URLSearchParams(location.search);
   const API = (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && qs.get('api')) || 'https://api.github.com';
-  const S = { token: null, lista: [], cfg: leer(), rama: 'main', issue: null, runs: [], ocup: {}, tab: {}, secretos: [], sel: new Set(), cargando: false, ultimo: 0 };
+  const S = { token: null, lista: [], cfg: leer(), rama: 'main', issue: null, runs: [], ocup: {}, tab: {}, tabCursos: {}, cursos: {}, secretos: [], sel: new Set(), cargando: false, ultimo: 0 };
 
   // ---------------------------------------------------------------- utilidades
   function aviso(t, ms = 3200) { const a = $('#aviso'); a.textContent = t; a.hidden = false; clearTimeout(aviso._t); aviso._t = setTimeout(() => { a.hidden = true; }, ms); }
@@ -39,8 +39,8 @@
   const dura = (a, b) => { const m = Math.max(0, Math.round(((b ? Date.parse(b) : Date.now()) - Date.parse(a)) / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
   const b64json = s => { try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0)))); } catch (e) { return null; } };
 
-  async function gh(metodo, url, cuerpo, accept) {
-    const r = await fetch(API + url, { method: metodo, headers: Object.assign({ Authorization: 'Bearer ' + S.token, Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, cuerpo ? { 'Content-Type': 'application/json' } : {}), body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+  async function gh(metodo, url, cuerpo, accept, token = S.token) {
+    const r = await fetch(API + url, { method: metodo, headers: Object.assign({ Authorization: 'Bearer ' + token, Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, cuerpo ? { 'Content-Type': 'application/json' } : {}), body: cuerpo ? JSON.stringify(cuerpo) : undefined });
     if (r.status === 204) return null;
     const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
     if (!r.ok) { const e = new Error((j && j.message) || ('GitHub respondió ' + r.status)); e.status = r.status; throw e; }
@@ -94,16 +94,37 @@
       }
       S.ocup = ocup;
       // tableros (con los datos invisibles que deja cloud/runner.js)
-      const tab = {};
+      const tab = {}, tabCursos = {}, cursos = {};
       if (S.issue) {
-        const cs = await gh('GET', `/repos/${repo()}/issues/${S.issue}/comments?per_page=100`, null, 'application/vnd.github.full+json');
+        const comentarios = `/repos/${repo()}/issues/${S.issue}/comments?per_page=100`;
+        const cs = await gh('GET', comentarios, null, 'application/vnd.github.full+json') || [];
+        for (let pagina = 2, quedan = cs.length === 100; quedan; pagina++) {
+          const siguientes = await gh('GET', comentarios + '&page=' + pagina, null, 'application/vnd.github.full+json') || [];
+          cs.push(...siguientes);
+          quedan = siguientes.length === 100;
+        }
         S.coms = [];   // NUEVO v21.19: qué comentario es de qué cuenta (para borrarlos al archivar / limpiar)
-        for (const c of cs || []) { const m = /<!-- datos:([A-Za-z0-9+/=]+) -->/.exec(c.body || ''), mk = /<!-- tablero-cuenta-([A-Za-z0-9_]+) -->/.exec(c.body || '');
+        for (const c of cs) { const m = /<!-- datos:([A-Za-z0-9+/=]+) -->/.exec(c.body || ''), mk = /<!-- tablero-cuenta-([A-Za-z0-9_]+) -->/.exec(c.body || '');
           const d = m ? b64json(m[1]) : null; const id = String((d && d.cuenta) || (mk && mk[1]) || '').toUpperCase(); if (!id) continue;
           S.coms.push({ cid: c.id, id }); if (!d) continue;
-          if (!tab[id] || Date.parse(d.hora) > Date.parse(tab[id].d.hora)) tab[id] = { d, html: c.body_html, url: c.html_url }; }
+          if (d.tipo === 'cursos') {
+            const anterior = cursos[id];
+            if (!anterior || Date.parse(d.hora) > Date.parse(anterior.hora)) cursos[id] = d;
+            continue;
+          }
+          if (!tab[id] || Date.parse(d.hora) > Date.parse(tab[id].d.hora)) tab[id] = { d, html: c.body_html, url: c.html_url };
+          if (d.cursoPedido || d.curso) {
+            const porCurso = tabCursos[id] ||= new Map();
+            const clave = claveCurso(d.cursoPedido || d.curso);
+            if (!porCurso.has(clave) || Date.parse(d.hora) > Date.parse(porCurso.get(clave).d.hora)) {
+              porCurso.set(clave, { d, html: c.body_html, url: c.html_url });
+            }
+          }
+        }
       }
       S.tab = tab;
+      S.tabCursos = tabCursos;
+      S.cursos = cursos;
       try { const ls = (await gh('GET', `/repos/${repo()}/actions/secrets?per_page=100`)).secrets || []; S.secretos = ls.map(x => x.name);
         // NUEVO v21.19 — Hugo cambió ED_CUENTAS a mano en GitHub y el panel siguió con su copia vieja (GitHub no deja leer
         // un secret): los números ya no coincidían → "no encontrados". Si GitHub dice que cambió después que el panel, avisar.
@@ -126,11 +147,13 @@
     return [...m.values()].map(c => { const t = S.tab[c.id.toUpperCase()]; if (t && t.d.nombre && c.origen !== 'lista') c.nombre = t.d.nombre; return c; });
   }
   function estadoDe(c) {
-    const o = S.ocup[c.id.toUpperCase()], t = S.tab[c.id.toUpperCase()], d = t && t.d;
-    if (o && d && String(d.run) === String(o.run) && (d.estado === 'parado' || d.estado === 'fin')) return { k: 'fin', txt: d.estado === 'parado' ? 'parada' : 'terminó', o };
+    const o = S.ocup[c.id.toUpperCase()], d = datosDe(c);
+    if (String(d.run) === String(o?.run) || !o) {
+      if (d.login === 'falla') return { k: 'mal', txt: 'no pudo entrar' };
+      if (d.freno) return { k: 'mal', txt: 'frenada' };
+      if (o && (d.estado === 'parado' || d.estado === 'fin')) return { k: 'fin', txt: d.estado === 'parado' ? 'parada' : 'terminó', o };
+    }
     if (o) return o.estado === 'queued' || o.estado === 'waiting' ? { k: 'cola', txt: 'esperando máquina', o } : { k: 'corre', txt: 'corriendo · ' + dura(o.desde), o };
-    if (d && d.login === 'falla') return { k: 'mal', txt: 'no pudo entrar' };
-    if (d && d.freno) return { k: 'mal', txt: 'frenada' };
     if (d && (d.estado === 'fin' || d.estado === 'parado')) return { k: 'fin', txt: (d.estado === 'parado' ? 'parada ' : 'terminó ') + hace(d.hora) };
     return { k: 'quieta', txt: 'quieta' };
   }
@@ -155,7 +178,7 @@
   function avisos(cs) {
     S.prev = S.prev || {};
     for (const c of cs) {
-      const e = estadoDe(c), t = S.tab[c.id.toUpperCase()], d = (t && t.d) || {}, antes = S.prev[c.id];
+      const e = estadoDe(c), d = datosDe(c), antes = S.prev[c.id];
       S.prev[c.id] = e.k;
       if (!antes || antes === e.k || antes !== 'corre') continue;
       const msg = e.k === 'fin' ? `🏁 ${c.nombre} ${e.txt}: ${d.comp ?? '?'} % · ${d.avg ?? '?'} %` : e.k === 'mal' ? `⚠️ ${c.nombre}: ${e.txt}` : null;
@@ -165,13 +188,20 @@
     }
   }
   // NUEVO v21.18 (ideas 51, 52, 59): buscar, filtrar y ordenar (con 40 cuentas hace falta)
-  const datosDe = c => (S.tab[c.id.toUpperCase()] || {}).d || {};
+  const claveCurso = nombre => String(nombre || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const cursoDe = id => S.cfg.porCuenta?.[String(id).trim().toUpperCase()]?.curso || '';
+  function cuadroDe(id) {
+    const key = String(id).toUpperCase(), elegido = cursoDe(key);
+    return elegido ? S.tabCursos[key]?.get(claveCurso(elegido)) : S.tab[key];
+  }
+  const datosDe = c => cuadroDe(c.id)?.d || {};
+  const nombreCurso = c => cursoDe(c.id) || datosDe(c).curso || '';
   const perfecta = d => d.comp === 100 && d.avg === 100;
   const FILTROS = { '': () => true, corre: (c, e) => e === 'corre' || e === 'cola', faltan: (c, e, d) => !perfecta(d), listas: (c, e, d) => perfecta(d), mal: (c, e, d) => e === 'mal' || (d.salud != null && d.salud < 60) };
   function filtrar(cs) {
     const f = S.cfg.filtro || {}, b = String(f.q || '').toLowerCase().trim();
     let r = cs.filter(c => { const d = datosDe(c);
-      if (b && !`${c.nombre} ${c.id} ${d.curso || ''}`.toLowerCase().includes(b)) return false;
+      if (b && !`${c.nombre} ${c.id} ${nombreCurso(c)}`.toLowerCase().includes(b)) return false;
       return (FILTROS[f.k || ''] || FILTROS[''])(c, estadoDe(c).k, d); });
     const avance = c => { const d = datosDe(c); return d.comp == null ? -1 : (d.comp || 0) + (d.avg || 0); };
     const rango = c => ({ corre: 0, cola: 1, mal: 2, quieta: 3, fin: 4 }[estadoDe(c).k] ?? 5);
@@ -182,18 +212,20 @@
   function anotarHistorial(cs) {
     const H = S.cfg.hist = S.cfg.hist || {}; let cambio = false;
     for (const c of cs) { const d = datosDe(c); if (d.comp == null && d.avg == null) continue;
-      const a = H[c.id] = H[c.id] || [], u = a[a.length - 1];
+      const key = claveHistorial(c.id);
+      const a = H[key] = H[key] || [], u = a[a.length - 1];
       if (!u || u.c !== d.comp || u.a !== d.avg) { a.push({ t: Date.now(), c: d.comp, a: d.avg }); if (a.length > 60) a.splice(0, a.length - 60); cambio = true; } }
     if (cambio) escribir(S.cfg);
   }
   function historial(id) {
-    const a = ((S.cfg.hist || {})[id] || []); if (a.length < 2) return '<p class="nota">Todavía no hay historial: se arma solo cada vez que abres el panel y la cuenta avanza.</p>';
+    const a = ((S.cfg.hist || {})[claveHistorial(id)] || []); if (a.length < 2) return '<p class="nota">Todavía no hay historial para esta selección.</p>';
     const W = 300, Hh = 90, t0 = a[0].t, t1 = a[a.length - 1].t || t0 + 1, X = t => 6 + (W - 12) * (t - t0) / Math.max(1, t1 - t0), Y = v => Hh - 6 - (Hh - 12) * (v || 0) / 100;
     const linea = k => a.filter(p => p[k] != null).map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)},${Y(p[k]).toFixed(1)}`).join(' ');
     const f = t => new Date(t).toLocaleDateString('es-BO', { day: '2-digit', month: '2-digit' });
     return `<svg class="historial" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Historial"><line x1="6" x2="${W - 6}" y1="${Y(100)}" y2="${Y(100)}" class="h-100"/><path d="${linea('c')}" class="h-comp"/><path d="${linea('a')}" class="h-prom"/></svg>
       <div class="h-ley"><span><i class="h-comp"></i>Realización</span><span><i class="h-prom"></i>Promedio</span><span>${f(t0)} → ${f(t1)}</span></div>`;
   }
+  const claveHistorial = id => cursoDe(id) ? id + '|' + claveCurso(cursoDe(id)) : id;
   function pintar() {
     const cs = todasLasCuentas();
     avisos(cs); anotarHistorial(cs);
@@ -201,7 +233,7 @@
     const corren = cs.filter(c => estadoDe(c).k === 'corre').length, cola = cs.filter(c => estadoDe(c).k === 'cola').length;
     const maquinas = new Set(Object.values(S.ocup).map(o => o.run + ':' + (o.grupo || []).join(','))).size;
     $('#estado-linea').textContent = `${repo()} · actualizado ${new Date(S.ultimo).toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}`;
-    const conDatos = cs.map(c => (S.tab[c.id.toUpperCase()] || {}).d).filter(d => d && d.comp != null);
+    const conDatos = cs.map(datosDe).filter(d => d.comp != null);
     const prom = k => conDatos.length ? Math.round(conDatos.reduce((a, d) => a + (d[k] || 0), 0) / conDatos.length) : null;
     const listas = conDatos.filter(d => d.comp === 100 && d.avg === 100).length;
     $('#resumen').innerHTML = `<div class="hero-panel"><div class="anillos-hero">${anillo(prom('comp'), 'Realización', null, '', 92)}${anillo(prom('avg'), 'Promedio', null, 'prom', 92)}</div>
@@ -221,14 +253,14 @@
     $('#b-todas').innerHTML = `▶ Correr todas <small class="cuantas">${cs.filter(c => c.origen !== 'corriendo').length}</small>`;
     pintarArchivo();
     $('#lista-cuentas').innerHTML = !cs.length ? '<div class="vacio">No hay cuentas todavía.<br>Toca <b>＋ Cuenta</b> o pega tu lista en ⚙ Ajustes.</div>' : !vis.length ? '<div class="vacio">Ninguna cuenta con ese filtro.</div>' : vis.map(c => {
-      const e = estadoDe(c), t = S.tab[c.id.toUpperCase()], d = (t && t.d) || {};
+      const e = estadoDe(c), d = datosDe(c), nombre = nombreCurso(c);
       const ini = d.ini || {};
       return `<article class="cuenta est-${e.k} ${S.sel.has(c.id) ? 'elegida' : ''} ${d.comp === 100 && d.avg === 100 ? 'perfecta' : ''}" data-id="${esc(c.id)}">
         <div class="cab"><input type="checkbox" class="marca" ${S.sel.has(c.id) ? 'checked' : ''} aria-label="elegir"><div class="avatar" style="--h:${tono(c.nombre || c.id)}">${esc((c.nombre || c.id).trim().charAt(0).toUpperCase())}</div>
-          <div class="quien"><b>${esc(c.nombre)}</b><span>${c.origen === 'lista' ? 'línea ' + esc(c.id) : esc(c.id)}${d.curso ? ' · ' + esc(d.curso) : ''}</span></div>
+          <div class="quien"><b>${esc(c.nombre)}</b><span>${c.origen === 'lista' ? 'línea ' + esc(c.id) : esc(c.id)}${nombre ? ' · ' + esc(nombre) : ''}</span></div>
           <span class="pill ${e.k}"><span class="punto"></span>${esc(e.txt)}</span></div>
         ${d.comp != null || d.avg != null ? `<div class="anillos">${anillo(d.comp, 'Realización', ini.completion, '')}${anillo(d.avg, 'Promedio', ini.avg, 'prom')}<div class="datos-c">${d.salud != null ? `<div><span>Salud</span><b>${d.salud >= 85 ? '💚' : d.salud >= 60 ? '💛' : '❤️‍🩹'} ${d.salud}</b></div>` : ''}${d.tot ? `<div><span>En ED</span><b>🕓 ${esc(d.tot)}</b></div>` : ''}${d.min != null ? `<div><span>Esta corrida</span><b>⏱ ${Math.floor(d.min / 60)} h ${d.min % 60} m</b></div>` : ''}</div></div>` : ''}
-        <div class="ahora">${e.k === 'corre' && d.ahora ? `🔄 <b>${esc(d.ahora)}</b>` : d.hora ? `Último dato ${hace(d.hora)}` : 'Todavía no corrió con esta versión'}${d.comp == null && d.salud != null ? ` · salud ${d.salud}` : ''}</div>
+        <div class="ahora">${d.freno ? esc(d.freno) : e.k === 'corre' && d.ahora ? `🔄 <b>${esc(d.ahora)}</b>` : d.hora ? `Último dato ${hace(d.hora)}` : nombre ? 'Sin datos para este curso' : 'Todavía no corrió con esta versión'}${d.comp == null && d.salud != null ? ` · salud ${d.salud}` : ''}</div>
         <div class="botones">${e.k === 'corre' || e.k === 'cola' ? '<button class="btn rojo" data-a="parar">⏹ Parar</button><button class="btn" data-a="reiniciar">🔁 Otra vez</button>' : '<button class="btn verde" data-a="correr">▶ Correr</button>'}
           <button class="btn" data-a="tablero">📊 Tablero</button><button class="btn" data-a="mas" aria-label="Más opciones">⋯</button>${e.o && e.o.url ? `<a class="btn" href="${esc(e.o.url)}" target="_blank" rel="noopener">⚡ Máquina</a>` : ''}</div>
       </article>`;
@@ -245,11 +277,10 @@
   // ---------------------------------------------------------------- acciones
   const ajustes = () => Object.assign({ modo: 'completar', minutos: '330', ritmo: '5', por_maquina: '3' }, S.cfg.ajustes || {});
   async function correr(ids, txt, extra) {
-    const a = Object.assign(ajustes(), extra || {});   // AJUSTADA v21.18 (ideas 55–58): modo/minutos propios por botón o por cuenta
     const c = await pedirClave(`Correr ${txt}`); if (!c) return;
     if (ids === 'todas' && !(await esperarDeshacer(`▶ Lanzando TODAS las cuentas en 5 s…`))) return;   // NUEVO v21.18 (idea 63)
     try {
-      await gh('POST', `/repos/${repo()}/actions/workflows/nube.yml/dispatches`, { ref: S.rama, inputs: { cuentas: ids, modo: a.modo, minutos: String(a.minutos), ritmo: String(a.ritmo), por_maquina: String(a.por_maquina) } });
+      await lanzar(ids, extra);
       aviso(`▶ ¡Listo! ${txt} arranca en unos segundos`); setTimeout(() => refrescar(true), 6000); setTimeout(() => refrescar(true), 20000);
     } catch (e) { aviso('⚠ No pude lanzar: ' + e.message, 6000); }
   }
@@ -260,7 +291,13 @@
   // NUEVO v21.19: lanzar sin volver a pedir la clave (quien llama ya la pidió)
   async function lanzar(ids, extra, porMaq) {
     const a = Object.assign(ajustes(), extra || {});
-    await gh('POST', `/repos/${repo()}/actions/workflows/nube.yml/dispatches`, { ref: S.rama, inputs: { cuentas: String(ids), modo: a.modo, minutos: String(a.minutos), ritmo: String(a.ritmo), por_maquina: String(porMaq || a.por_maquina) } });
+    const inputs = { cuentas: String(ids), modo: a.modo, minutos: String(a.minutos), ritmo: String(a.ritmo), por_maquina: String(porMaq || a.por_maquina) };
+    if (a.modo !== 'cursos') {
+      const cuentas = ids === 'todas' ? todasLasCuentas().map(c => c.id) : String(ids).split(',');
+      const cursos = Object.fromEntries(cuentas.filter(cursoDe).map(id => [id.trim().toUpperCase(), cursoDe(id)]));
+      if (Object.keys(cursos).length) inputs.curso = JSON.stringify(cursos);
+    }
+    await gh('POST', `/repos/${repo()}/actions/workflows/nube.yml/dispatches`, { ref: S.rama, inputs });
   }
   async function parar(ids) {
     const c = await pedirClave(`Parar ${ids.length === 1 ? 'la cuenta ' + ids[0] : ids.length + ' cuentas'}`); if (!c) return;
@@ -274,29 +311,55 @@
     } catch (e) { aviso('⚠ ' + e.message, 6000); }
   }
   function tablero(id) {
-    const t = S.tab[String(id).toUpperCase()];
+    const t = cuadroDe(id);
     const h = hoja(`<h2>📊 ${esc(t ? t.d.nombre : id)}</h2>${t ? `<div class="tablero-html">${t.html || ''}</div><p><a class="btn" href="${esc(t.url)}" target="_blank" rel="noopener">Abrir en GitHub ↗</a></p>` : '<p class="nota">Esta cuenta todavía no tiene tablero (aparece cuando corre con la v21.16).</p>'}`);
     $('.cerrar-hoja').onclick = cerrarHoja; return h;
   }
+  function resumenCurso(c) {
+    const d = datosDe(c), curso = nombreCurso(c);
+    const progreso = d.comp == null ? 'Sin datos todavía' : `Realización ${d.comp} % · Promedio ${d.avg ?? '—'} %`;
+    return curso ? curso + ' · ' + progreso : progreso;
+  }
   // NUEVO v21.18 (ideas 55–58): opciones de UNA cuenta — arreglar lo que falta, solo tests, explorar, revisar, historial
   function mas(id) {
-    const c = todasLasCuentas().find(x => x.id === id) || { id, nombre: id }, d = datosDe(c), pc = ((S.cfg.porCuenta || {})[id]) || {};
-    const h = hoja(`<h2>${esc(c.nombre)}</h2><p class="nota">${d.curso ? esc(d.curso) + ' · ' : ''}${d.comp != null ? `Realización ${d.comp} % · Promedio ${d.avg ?? '—'} %` : 'Sin datos todavía'}</p>
+    const c = todasLasCuentas().find(x => x.id === id) || { id, nombre: id }, pc = ((S.cfg.porCuenta || {})[id]) || {};
+    const key = id.toUpperCase(), ficha = S.cursos[key];
+    const conocidos = [...(S.tabCursos[key]?.values() || [])].map(t => t.d.curso).filter(Boolean);
+    const opciones = [...(ficha?.cursos?.length ? ficha.cursos : conocidos), cursoDe(id)].filter(Boolean);
+    const cursos = [...new Map(opciones.map(curso => [claveCurso(curso), curso])).values()];
+    const h = hoja(`<h2>${esc(c.nombre)}</h2><p class="nota" id="resumen-curso">${esc(resumenCurso(c))}</p>
+      <label>Curso <select id="cuenta-curso"><option value="">Automático</option>${cursos.map(curso =>
+        `<option value="${esc(curso)}"${claveCurso(curso) === claveCurso(cursoDe(id)) ? ' selected' : ''}>${esc(curso)}</option>`).join('')}</select></label>
+      <button class="btn" data-buscar-cursos>Buscar cursos</button>
+      <p class="nota">${ficha?.freno ? esc(ficha.freno) + ' ' : ''}Busca cursos para actualizar la lista sin responder actividades.</p>
       <div class="acciones-cuenta">
         <button class="btn grande verde" data-m="completar" data-min="330">🧩 Arreglar lo que falta<small>prácticas pendientes y después los tests &lt; 100</small></button>
         <button class="btn grande" data-m="barrer" data-min="330">🎯 Solo tests &lt; 100<small>no toca las prácticas</small></button>
         <button class="btn grande" data-m="explorar" data-min="330">🧭 Explorar el nivel<small>recorre todas las unidades y las cataloga (sin tests)</small></button>
         <button class="btn grande" data-m="auditoria" data-min="20">📋 Solo revisar<small>lee My Progress, actualiza el tablero y termina (~10 min)</small></button>
       </div>
-      <h3>Historial</h3>${historial(id)}
+      <h3>Historial</h3><div id="historial-curso">${historial(id)}</div>
       <h3>Para esta cuenta</h3><form id="f-pc" class="dos"><label>Ritmo (s) <input name="ritmo" type="number" min="0" max="30" value="${esc(pc.ritmo || '')}" placeholder="${esc(ajustes().ritmo)}"></label><label>Minutos <input name="minutos" type="number" min="5" max="330" value="${esc(pc.minutos || '')}" placeholder="${esc(ajustes().minutos)}"></label><button class="btn" style="grid-column:1/-1">Guardar para ${esc(c.nombre)}</button></form>
       ${c.origen === 'lista' ? '<h3>La cuenta</h3><div class="acciones-cuenta"><button class="btn" data-clave-ed="1">🔑 Cambiar su contraseña de ED</button><button class="btn rojo" data-archivar="1">📦 Archivar<small>sale de aquí y del tablero; su contraseña queda guardada para cuando la necesites</small></button></div>' : ''}`);
     $('.cerrar-hoja').onclick = cerrarHoja;
-    $('#f-pc', h).onsubmit = ev => { ev.preventDefault(); const f = ev.target; S.cfg.porCuenta = S.cfg.porCuenta || {}; S.cfg.porCuenta[id] = { ritmo: f.ritmo.value, minutos: f.minutos.value }; escribir(S.cfg); aviso('✓ Guardado para ' + c.nombre); };
+    $('#cuenta-curso', h).onchange = ev => {
+      S.cfg.porCuenta ||= {};
+      S.cfg.porCuenta[key] = { ...S.cfg.porCuenta[key], curso: ev.target.value };
+      escribir(S.cfg);
+      pintar();
+      $('#resumen-curso', h).textContent = resumenCurso(c);
+      $('#historial-curso', h).innerHTML = historial(id);
+    };
+    $('#f-pc', h).onsubmit = ev => { ev.preventDefault(); const f = ev.target; S.cfg.porCuenta ||= {}; S.cfg.porCuenta[key] = { ...S.cfg.porCuenta[key], ritmo: f.ritmo.value, minutos: f.minutos.value }; escribir(S.cfg); aviso('✓ Guardado para ' + c.nombre); };
     h.onclick = ev => {
       const b = ev.target.closest('[data-m]');
       if (b) { cerrarHoja(); const x = Object.assign({ modo: b.dataset.m, minutos: b.dataset.min }, extraDe(id)); if (b.dataset.m === 'auditoria') x.minutos = '20';
         correr(id, `${c.nombre}: ${b.firstChild.textContent.trim()}`, x); }
+      if (ev.target.closest('[data-buscar-cursos]')) {
+        if (S.ocup[key]) return aviso('Espera a que termine la corrida de esta cuenta antes de buscar cursos.');
+        cerrarHoja();
+        correr(id, 'búsqueda de cursos de ' + c.nombre, { modo: 'cursos', minutos: '10', por_maquina: '1' });
+      }
       if (ev.target.closest('[data-archivar]')) { cerrarHoja(); archivar(id, c.nombre); }
       if (ev.target.closest('[data-clave-ed]')) { cerrarHoja(); claveED(id, c.nombre); }
     };
@@ -430,10 +493,29 @@
   }
 
   // ---------------------------------------------------------------- arranque y eventos
-  async function entrar(clave) {
+  async function entrar(clave, tokenNuevo) {
     const o = JSON.parse(await Cripto.descifrar(S.cfg.caja, clave));
+    if (tokenNuevo) {
+      const ruta = `/repos/${repo()}`;
+      const r = await gh('GET', ruta, null, null, tokenNuevo);
+      await gh('GET', ruta + '/actions/workflows/nube.yml/runs?per_page=1', null, null, tokenNuevo);
+      o.token = tokenNuevo;
+      const caja = await Cripto.cifrar(JSON.stringify(o), clave);
+      escribir({ ...S.cfg, caja });
+      S.cfg.caja = caja;
+      S.rama = r.default_branch || 'main';
+    } else {
+      try {
+        const r = await gh('GET', `/repos/${repo()}`, null, null, o.token);
+        S.rama = r.default_branch || 'main';
+      } catch (e) {
+        if (e.status === 401) {
+          $('#renovar-token').open = true;
+          throw new Error('GitHub rechazó el token guardado. Pega el token nuevo y pulsa Abrir.');
+        }
+      }
+    }
     S.token = o.token; S.lista = o.lista || []; S.archivo = o.archivo || {}; S.baul = o.baul || null;
-    try { const r = await gh('GET', `/repos/${repo()}`); S.rama = r.default_branch || 'main'; } catch (e) { if (e.status === 401) throw new Error('El token ya no sirve (¿venció?). Bórralo en ⚙ y configúralo de nuevo.'); }
     vista('v-app'); pintar(); refrescar();
     llaveBaul(clave).catch(() => {});   // NUEVO v21.19
     clearInterval(S.reloj); S.reloj = setInterval(() => { if (!document.hidden) refrescar(true); }, 20000);
@@ -466,8 +548,29 @@
       const clave = f.c1.value; await guardarCaja(clave); f.reset();
       try { await entrar(clave); aviso('✓ Listo: el panel quedó guardado (cifrado) en este teléfono'); } catch (err) { bloquear(); aviso('⚠ ' + err.message, 6000); }
     };
-    $('#f-abrir').onsubmit = async ev => { ev.preventDefault(); const f = ev.target; $('#e-abrir').textContent = '';
-      try { await entrar(f.clave.value); f.reset(); } catch (e) { $('#e-abrir').textContent = e.message && !/operation|decrypt/i.test(e.message) ? e.message : 'Clave incorrecta'; } };
+    $('#f-abrir').onsubmit = async ev => {
+      ev.preventDefault();
+      const f = ev.target, error = $('#e-abrir'), renovar = $('#renovar-token');
+      const boton = $('button[type="submit"]', f);
+      if (boton.disabled) return;
+      const tokenNuevo = renovar.open ? f.tokenNuevo.value.trim() : '';
+      error.textContent = '';
+      boton.disabled = true;
+      try {
+        await entrar(f.clave.value, tokenNuevo);
+        f.reset();
+        renovar.open = false;
+        if (tokenNuevo) aviso('✓ Token de GitHub actualizado');
+      } catch (e) {
+        if (tokenNuevo && e.status) {
+          error.textContent = `GitHub rechazó el token nuevo (HTTP ${e.status}). Revisa el token y su acceso al repositorio y a Actions.`;
+        } else {
+          error.textContent = e.message && !/operation|decrypt/i.test(e.message) ? e.message : 'Clave incorrecta';
+        }
+      } finally {
+        boton.disabled = false;
+      }
+    };
     $('#b-cerrar').onclick = bloquear; $('#b-refrescar').onclick = () => refrescar();
     // NUEVO v21.17: vista compacta (40 cuentas en una pantalla), avisos y parar todo
     $('#b-vista').onclick = () => { S.cfg.compacto = !S.cfg.compacto; escribir(S.cfg); pintar(); };

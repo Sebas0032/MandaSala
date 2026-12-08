@@ -25,6 +25,9 @@ propio; habla directo con GitHub usando **tu** token, que queda **cifrado con tu
 - **🔁 Otra vez**: lanza la cuenta de nuevo; la corrida nueva le pide a la vieja que la deje y entra (nunca dos
   sesiones de la misma cuenta a la vez).
 - **📊 Tablero**: unidad por unidad, paso por paso (lo mismo que el issue del tablero).
+- **Curso (⋯)**: pulsa **Buscar cursos** y espera a que termine la búsqueda en **Corridas**. Vuelve a abrir **⋯** y
+  elige un curso. La elección se guarda para esa cuenta en este navegador. El tablero muestra el progreso del
+  curso elegido. **Automático** recorre los cursos como antes.
 - **⋯** (NUEVO v21.18): arreglar lo que falta · solo tests < 100 · explorar el nivel · solo revisar (~10 min) ·
   historial de esa cuenta · ritmo y minutos propios · quitarla de la lista (con ↩ Deshacer).
 - **📦 Archivar** (⋯, NUEVO v21.19): la cuenta sale de la pantalla y del tablero; su contraseña queda guardada y

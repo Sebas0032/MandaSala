@@ -30,7 +30,10 @@ const USER = deLista ? deLista.user : process.env.ED_USER, PASS = deLista ? deLi
 const NOMBRE = deLista ? deLista.nombre : `cuenta ${CUENTA}`;
 // Que GitHub tape usuario y contraseña en TODOS los registros (comando de Actions; esta línea no se muestra)
 if (process.env.GITHUB_ACTIONS) for (const v of [USER, PASS]) if (v) console.log('::add-mask::' + v);
-const MODO = (process.env.MODO || 'completar').toLowerCase();      // completar | barrer | auto
+const MODO = (process.env.MODO || 'completar').toLowerCase();
+const LISTAR_CURSOS = MODO === 'cursos';
+const CURSO = LISTAR_CURSOS ? '' : (process.env.CURSO || '').replace(/\s+/g, ' ').trim();
+const mismoCurso = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const MINUTOS = +(process.env.MINUTOS || 330);                        // GitHub corta a los 360
 // NUEVO v21.14: segundos (promedio) entre pasos del bot = ritmo de persona (Hugo: ~4 h de trabajo por cuenta)
 const RITMO = process.env.RITMO != null && process.env.RITMO !== '' && !isNaN(+process.env.RITMO) ? String(+process.env.RITMO) : '5';
@@ -74,6 +77,7 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
 
 (async () => {
   const guardado = fs.existsSync(EST) ? JSON.parse(fs.readFileSync(EST, 'utf8')) : {};
+  const clavesCurso = [Banco.K.answers, Banco.K.testAns, Banco.K.known, 'ed:testScores:v1'];
   // NUEVO v21.11 — la memoria se guarda por NÚMERO de cuenta: si en ED_CUENTAS cambió quién es la cuenta N (la
   // cuenta 2 traía el reporte y los puntajes de Nelson), solo se conservan las respuestas cosechadas (sirven en el
   // mismo curso) y la config; se descarta lo que es de la persona (puntajes, reporte, barrido, mapa, reintentos).
@@ -83,6 +87,13 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
     log('⚠️ La memoria guardada era de OTRA persona (cambió la línea de esta cuenta en ED_CUENTAS): conservo solo las respuestas.');
   }
   guardado['ed:nube:cuenta'] = huella;
+  delete guardado['ed:progress:v1'];
+  delete guardado['ed:nube:arrancado'];
+  delete guardado['ed:testRun:v1'];
+  if (CURSO && !mismoCurso(guardado['ed:nube:curso'], CURSO)) {
+    for (const k of clavesCurso) delete guardado[k];
+  }
+  if (CURSO) log('🎠 Curso solicitado:', CURSO);
   log(`Inicio · modo ${MODO} · tope ${MINUTOS} min · ritmo ${RITMO} s entre pasos · memoria previa: ${Object.keys(guardado).length} claves`);
 
   // AJUSTADA v21.15 — en las 6 corridas del 02/11 los videos de speaking salían en 00:00 (el Chromium de Playwright no
@@ -99,26 +110,32 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
   await ctx.grantPermissions(['microphone'], { origin: 'https://ed.engdis.com' });
 
   // En CADA página: restaurar memoria del bot, marcar "cargador" (recarga y retoma solo) e inyectar el bot
-  await ctx.addInitScript(({ datos, bot, modo, extra, ritmo }) => {
+  await ctx.addInitScript(({ datos, bot, modo, extra, ritmo, curso }) => {
     // AJUSTADA v21.6: solo en las páginas de ED (antes también en about:blank → fallo falso en el reporte)
     if (!(/(^|\.)engdis\.com$/.test(location.hostname) || (extra && location.hostname === extra))) return;
-    try {
-      {
-        for (const [k, v] of Object.entries(datos || {})) if (localStorage.getItem(k) === null) localStorage.setItem(k, v);
-        localStorage.setItem('ed:running:v1', '1');
-        localStorage.setItem('ed:ritmo:v1', ritmo);   // NUEVO v21.14
-        // Una vez por ejecución (no en cada página): arrancar el modo pedido desde el Home
-        if ((modo === 'barrer' || modo === 'completar' || modo === 'explorar' || modo === 'auditoria') && !sessionStorage.getItem('ed:nube:arrancado')) {   // AJUSTADA v21.16: + explorar (v21.18: + auditoria)
-          sessionStorage.setItem('ed:nube:arrancado', '1');
-          // AJUSTADA v21.11: + inicio (identifica la corrida: los fallos y reintentos se cuentan por corrida)
-          localStorage.setItem('ed:sweep:v1', JSON.stringify({ active: true, mode: modo === 'barrer' ? 'tests' : 'completar', explorar: modo === 'explorar', auditoria: modo === 'auditoria', phase: 'home', lessonsDone: [], unitsDone: [], resultados: [], inicio: new Date().toISOString() }));
+    if (window === window.top) {
+      try {
+        if (!localStorage.getItem('ed:nube:arrancado')) {
+          for (const [k, v] of Object.entries(datos)) {
+            if (k !== 'ed:sweep:v1' && localStorage.getItem(k) === null) localStorage.setItem(k, v);
+          }
+          localStorage.setItem('ed:nube:arrancado', '1');
+          localStorage.setItem('ed:running:v1', '1');
+          localStorage.setItem('ed:ritmo:v1', ritmo);
+          if (modo !== 'auto' || curso) {
+            localStorage.setItem('ed:sweep:v1', JSON.stringify({
+              active: true, mode: modo === 'barrer' ? 'tests' : 'completar', explorar: modo === 'explorar', auditoria: modo === 'auditoria',
+              listarCursos: modo === 'cursos', cursoPedido: curso || null, autoCurso: modo === 'auto',
+              phase: 'home', lessonsDone: [], unitsDone: [], resultados: [], inicio: new Date().toISOString()
+            }));
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
     window.__edCargador = true; window.__edNube = true;
     const go = () => setTimeout(() => { try { (0, eval)(bot); } catch (e) { console.error('[ED nube] no pude cargar el bot', e); } }, 1500);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
-  }, { datos: guardado, bot: BOT, modo: MODO, extra: process.env.ED_HOST_EXTRA || '', ritmo: RITMO });
+  }, { datos: guardado, bot: BOT, modo: MODO, extra: process.env.ED_HOST_EXTRA || '', ritmo: RITMO, curso: CURSO });
 
   // NUEVO v21.16 — FOTOS: el bot pide una captura con cada reporte (Reporter.foto → fotos/reporte-N-motivo.png en el zip)
   // y el Explorador antes/después de probar cosas. Tope de 120 por corrida (cada una ~150 KB).
@@ -153,7 +170,7 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
   });
 
   let page = await ctx.newPage();
-  const PUB = new Publicador({ token: process.env.GH_TOKEN, repo: process.env.GITHUB_REPOSITORY, issue: process.env.TABLERO_ISSUE, cuenta: CUENTA });
+  const PUB = new Publicador({ token: process.env.GH_TOKEN, repo: process.env.GITHUB_REPOSITORY, issue: process.env.TABLERO_ISSUE, cuenta: LISTAR_CURSOS ? CUENTA + '-cursos' : CUENTA });
   let loginEstado = 'esperando', loginMsg = '', curso = null, banco = null, ultimoTab = {};
   // NUEVO v21.16 — vigías (ideas 7, 8, 9, 14, 17): señal de vida del bot, pantallas en blanco, fallos por hora, mini-película
   let ultimoLogBot = Date.now(), blancas = 0, wInicio = null, frenoMotivo = null, ritmoRapido = false, claveMala = false, termino = false;
@@ -192,6 +209,10 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
     while (Date.now() - t1 < 90000) {   // AJUSTADA v21.14: 90 s para entrar (antes 45)
       if (!/#\/login/i.test(page.url())) { dentro = true; break; }
       const otro = page.getByText(/^(Login on This Device|Iniciar sesi[oó]n en este dispositivo|Ingresar en este dispositivo)$/i).first();
+      if (LISTAR_CURSOS && await otro.isVisible().catch(() => false)) {
+        loginMsg = 'La cuenta tiene una sesión abierta en English Discoveries. Ciérrala antes de buscar cursos.';
+        return false;
+      }
       if (await otro.isVisible().catch(() => false)) { log('🔁 ED dice que la cuenta ya estaba abierta → "Login on This Device"'); await otro.click({ timeout: 5000 }).catch(() => {}); await sleep(3000); continue; }
       await sleep(1000);
     }
@@ -213,11 +234,13 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
     await browser.close(); process.exit(1);
   }
   loginEstado = 'ok';
-  await sleep(8000); await foto('despues-del-login');   // AJUSTADA v21.14: 8 s para que cargue el Home
+  await sleep(8000);
+  if (!LISTAR_CURSOS) await foto('despues-del-login');
+  if ((CURSO || LISTAR_CURSOS) && /#\/prehome/i.test(page.url())) await irHome();
   await usarBanco();   // NUEVO v21.13: si el Home ya muestra el curso, el banco entra antes del primer test
 
   // Modo auto: desde el Home, entrar a "continuar" (carrusel). En completar/barrer lo hace el propio bot.
-  if (MODO === 'auto' && /#\/home/i.test(page.url())) {
+  if (MODO === 'auto' && !CURSO && /#\/home/i.test(page.url())) {
     const btn = page.locator('.carouselStartBtnW a, .carouselStartBtnW button, .carouselStartBtnW').first();
     if (await btn.count()) { log('Entrando a la lección actual (botón del carrusel)…'); await btn.click().catch(() => {}); }
     else log('⚠ No encontré el botón para continuar en el Home (ver foto despues-del-login.png)');
@@ -236,8 +259,13 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
       if (n % 30 === 0 && !ritmoRapido && +RITMO > 1) { try { const tt = ultimoTab.m && ultimoTab.m.widgets && ultimoTab.m.widgets.tiempo;
         if (tt && (+tt.h || 0) >= (+process.env.HORAS_MINIMAS || 4)) { ritmoRapido = true; await page.evaluate(() => localStorage.setItem('ed:ritmo:v1', '1')); log(`⚡ Ya hay ${tt.h} h ${tt.m} min en ED (mínimo 4 h) → ritmo rápido`); } } catch (e) {} }   // NUEVO v21.13: tablero en vivo cada ~3 min (AJUSTADA v21.16: TABLERO_CADA)
       // ¿el bot terminó (modo completar/barrer desactivado)? → cerrar antes
-      const fin = await page.evaluate(() => { try { const s = JSON.parse(localStorage.getItem('ed:sweep:v1') || 'null'); return !!(s && s.fin && !s.active); } catch (e) { return false; } }).catch(() => false);
-      if (fin && MODO !== 'auto') { log('🏁 El bot terminó todo lo que pudo'); termino = true; break; }
+      const fin = await estadoBarrido();
+      if (fin && fin.fin && !fin.active) {
+        frenoMotivo = fin.errorCurso || null;
+        termino = !frenoMotivo;
+        log(frenoMotivo || '🏁 El bot terminó todo lo que pudo');
+        break;
+      }
       if (page.isClosed()) { page = await ctx.newPage(); enganchar(page); await login(); continue; }
       // AJUSTADA v21.6: ED también puede mostrar "Tu sesión no está más activa en tu dispositivo" (pasa si la cuenta
       // se abre en otro lugar o vence la sesión). Antes el robot solo reaccionaba a la página de login.
@@ -251,9 +279,11 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
         if (claveMala) { log('❌ Usuario o contraseña equivocados → no insisto'); break; }   // NUEVO v21.18 (idea 29)
       }
       if (n % 60 === 0) await foto('ultima');   // cada ~10 min
-      if (n % 18 === 0) await guardar();   // AJUSTADA v21.16 (idea 7): la memoria se guarda cada ~3 min (antes 10)
+      if (!LISTAR_CURSOS && n % 18 === 0) await guardar();
       // NUEVO v21.16 (idea 17): mini-película de los últimos 30 s (en memoria; solo se escribe si hay un reporte)
-      try { anillo.push(await page.screenshot({ type: 'jpeg', quality: 35 })); if (anillo.length > 3) anillo.shift(); } catch (e) {}
+      if (!LISTAR_CURSOS) {
+        try { anillo.push(await page.screenshot({ type: 'jpeg', quality: 35 })); if (anillo.length > 3) anillo.shift(); } catch (e) {}
+      }
       if (n % 3 === 0) {
         const est = await page.evaluate(() => ({ t: ((document.body && document.body.innerText) || '').trim().length, r: +(localStorage.getItem('ed:report:num:v1') || 0) })).catch(() => null);
         // idea 8 y 6: pantalla en blanco / página de error de Chrome (se cortó internet) ~1,5 min → recargar el Home
@@ -268,13 +298,31 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
       }
     } catch (e) { log('⚠ Error en la vigilancia (sigo):', String(e && e.message || e).split('\n')[0]); await sleep(15000); }
   }
-  log('⏱ Fin de la ejecución → guardo, leo los porcentajes del Home y escribo el resumen');
-  await guardar(); await foto('final');
-  await resumen();
-  await guardar();   // AJUSTADA v21.16: el historial de la cuenta (idea 28) se escribe en resumen() → guardarlo
+  const ultimo = await estadoBarrido();
+  await page.evaluate(() => {
+    window.__ed?.stop();
+    const s = JSON.parse(localStorage.getItem('ed:sweep:v1') || 'null');
+    if (s && s.active) localStorage.setItem('ed:sweep:v1', JSON.stringify({ ...s, active: false }));
+  }).catch(() => {});
+  if (LISTAR_CURSOS) {
+    if (!ultimo?.cursos?.length && !pararYa) frenoMotivo ||= 'No se pudo leer la lista de cursos de English Discoveries.';
+    const md = await tablero(true);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
+  } else {
+    log('⏱ Fin de la ejecución → guardo y escribo el resumen');
+    await usarBanco();
+    await guardar(); await foto('final');
+    await resumen();
+    await guardar();   // el historial de la cuenta se escribe en resumen()
+  }
   // NUEVO v21.18 (idea 28): ¿terminó o se le acabó el tiempo? (cloud/lote.js relanza sola la cuenta que quedó a medias)
   try { fs.writeFileSync(path.join(OUT, 'fin.json'), JSON.stringify({ termino, parado: pararYa, freno: frenoMotivo, claveMala, minutos: Math.round((Date.now() - t0) / 60000) })); } catch (e) {}
   await browser.close();
+  if (frenoMotivo && (LISTAR_CURSOS || CURSO)) process.exitCode = 1;
+
+  async function estadoBarrido() {
+    return page.evaluate(() => JSON.parse(localStorage.getItem('ed:sweep:v1') || 'null')).catch(() => null);
+  }
 
   // Resumen en la página de la ejecución (GitHub → Actions → la ejecución): porcentajes + reporte completo
   async function resumen() {
@@ -283,13 +331,14 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
       const home = (await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('ed:sweep:v1') || 'null'); } catch (e) { return null; } })) || {};
       sw = home;
       await page.goto(home.homeUrl || LOGIN.replace(/#.*/, '#/home'), { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {});
-      await sleep(6000); await foto('home-final');
-      w = await page.evaluate(() => { const num = sel => { const e = document.querySelector(sel); const m = e && (e.textContent || '').match(/(\d{1,3})\s*%/); return m ? +m[1] : null; };
-        // NUEVO v21.12: nombre del curso que muestra el Home (Roy: Hugo vio "Beginners 1" y el bot había hecho "Beginners 2")
-        const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-        const curso = [...document.querySelectorAll('[class*="BSslide"] h1, [class*="BSslide"] h2, [class*="arousel"] h1, [class*="arousel"] h2, h1, h2')].filter(vis)
-          .map(e => (e.textContent || '').replace(/\s+/g, ' ').trim()).find(x => x && x.length < 60 && /UPB|Beginners|Basic|Intermediate|Advanced|Elementary|Level/i.test(x)) || null;
-        return { completion: num('.home__studentWidgetCompletion'), avg: num('.home__studentWidgetTestScores'), curso }; }).catch(() => ({}));
+      await sleep(6000);
+      const objetivo = sw.cursoPedido || sw.cursoObjetivo || curso;
+      if (!sw.errorCurso && objetivo && /#\/home/i.test(page.url())) {
+        await page.evaluate(nombre => window.__ed?.seleccionarCurso(nombre), objetivo).catch(() => null);
+      }
+      await foto('home-final');
+      w = await page.evaluate(() => window.__ed?.progresoHome()).catch(() => null) || {};
+      if (objetivo && !mismoCurso(w.curso, objetivo)) w = {};
       if (w.completion == null && sw && sw.widgets) w = sw.widgets;   // si no se pudo releer el Home, lo último que leyó el bot
       if (!w.curso && sw && sw.widgets && sw.widgets.curso) w.curso = sw.widgets.curso;
       if (!w.curso && curso) w.curso = curso;   // NUEVO v21.15: el curso que leyó el banco (antes salía "no se pudo leer")
@@ -301,7 +350,7 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
     const bajos = mapa ? mapa.unidades.flatMap(u => u.lecciones.filter(l => typeof l.test === 'number' && l.test < 100).map(l => `U${u.n} L${l.n} ${l.nombre} (${l.test} %)`)) : [];
     // AJUSTADA v21.12: sin las filas vacías de My Progress ("U1 L0 ·") y el Unit Test como "U1 Unit Test" (zips de Roy y Mateo)
     const sinTerminar = mapa ? mapa.unidades.filter(u => !u.locked).flatMap(u => u.lecciones.filter(l => !l.terminado && (l.nombre || '').trim()).map(l => l.n ? `U${u.n} L${l.n} ${l.nombre}` : `U${u.n} ${l.nombre}`)) : [];
-    const tab = await tablero(true, w.completion != null ? w : null);   // NUEVO v21.13
+    const tab = await tablero(true, w);   // NUEVO v21.13
     let md = [
       `## ${NOMBRE} (cuenta ${CUENTA}) · modo ${MODO}`,
       `| Course Completion | Average Test Score | Fallos anotados | Minutos |`, `|---|---|---|---|`,
@@ -347,23 +396,23 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
   async function leerCurso() {
     try {
       return await page.evaluate(() => {
-        const d = document.querySelector('.learning__dropDownList_courseName');
-        if (d && d.textContent.trim()) return d.textContent.replace(/\s+/g, ' ').trim();
-        const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-        const h = [...document.querySelectorAll('[class*="BSslide"] h1, [class*="BSslide"] h2, [class*="arousel"] h1, [class*="arousel"] h2, h1, h2')].filter(vis)
-          .map(e => (e.textContent || '').replace(/\s+/g, ' ').trim()).find(x => x && x.length < 60 && /UPB|Beginners|Basic|Intermediate|Advanced|Elementary|Level/i.test(x));
-        if (h) return h;
-        try { const s = JSON.parse(localStorage.getItem('ed:sweep:v1') || 'null'); return (s && s.widgets && s.widgets.curso) || null; } catch (e) { return null; }
+        const s = JSON.parse(localStorage.getItem('ed:sweep:v1') || 'null');
+        return s?.cursoObjetivo || window.__ed?.cursoVisible() || s?.widgets?.curso || null;
       });
     } catch (e) { return null; }
   }
   // NUEVO v21.13 — BANCO: al saber el curso, se agregan a esta cuenta las respuestas que ya cosecharon OTRAS cuentas
   // del mismo curso. Se mezcla DENTRO de la página en un solo paso (así no se pisa una cosecha que esté ocurriendo).
   async function usarBanco() {
+    if (LISTAR_CURSOS) return;
+    if (CURSO) {
+      const s = await estadoBarrido();
+      if (!s?.cursoConfirmado) return;
+    }
     const c = await leerCurso();
-    if (!c || Banco.slug(c) === Banco.slug(curso)) return;
+    if (!c || (CURSO && !mismoCurso(c, CURSO)) || mismoCurso(c, curso)) return;
     // NUEVO v21.16: el bot pasó a OTRO curso del carrusel (Beginners 1 → 2): su tablero va en un comentario aparte
-    if (curso) { log(`🎠 Cambio de curso: ${curso} → ${c} (tablero nuevo para este curso)`); PUB.id = null; PUB.cuenta = CUENTA + '-' + Banco.slug(c); }
+    log('🎠 Curso activo:', c);
     curso = c; banco = Banco.leer(BANCO_DIR, curso);
     const nCat = Object.keys((banco.catalogo && banco.catalogo.lugares) || {}).length;   // NUEVO v21.16
     if (!Banco.contar(banco) && !nCat && !Object.keys(banco.aprendido || {}).length) { log(`📚 Curso: ${curso} · el banco de este curso todavía está vacío (esta cuenta lo empieza; nivel nuevo → el Explorador cataloga)`); return; }
@@ -395,19 +444,34 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
       if (d) ultimoTab = d;
     } catch (e) {}
     const s = ultimoTab.s || {};
+    if (LISTAR_CURSOS) {
+      const cursos = s.cursos || [];
+      const md = [`## Cursos disponibles · cuenta ${CUENTA}`, '', ...cursos.map(c => '- ' + c),
+        ...(frenoMotivo || loginMsg ? ['', frenoMotivo || loginMsg] : [])].join('\n');
+      if (fin) {
+        const blob = { tipo: 'cursos', cuenta: String(CUENTA), huella, cursos, freno: frenoMotivo || loginMsg, hora: new Date().toISOString() };
+        const ok = await PUB.publicar(md + `\n<!-- estado:${pararYa ? 'parado' : 'fin'} run:${process.env.GITHUB_RUN_ID || ''} cuenta:${CUENTA} -->\n<!-- datos:${Buffer.from(JSON.stringify(blob)).toString('base64')} -->`);
+        if (!ok) { frenoMotivo ||= 'No pude enviar la lista al panel. Los cursos detectados están en el resumen de la corrida.'; log(frenoMotivo); }
+      }
+      return md;
+    }
     // el tablero guardado de la corrida ANTERIOR no cuenta (se reinicia con cada corrida)
     const t = ultimoTab.t && ultimoTab.t.corrida === (s.inicio || s.corrida) ? ultimoTab.t : null;
-    const datos = { curso: curso || (s.widgets && s.widgets.curso) || null, login: loginEstado, loginMsg, widgets: wFinal || s.widgets || {}, mapa: ultimoTab.m, tablero: t, fin, minutos: Math.round((Date.now() - t0) / 60000) };
+    const widgets = wFinal || s.widgets || {};
+    const datos = { curso: widgets.curso || (s.cursoConfirmado && s.cursoObjetivo) || curso || null, login: loginEstado, loginMsg, widgets, mapa: ultimoTab.m, tablero: t, fin, minutos: Math.round((Date.now() - t0) / 60000) };
+    const destino = datos.curso || CURSO;
+    const marca = destino ? CUENTA + '-' + Banco.slug(destino) : CUENTA;
+    if (PUB.cuenta !== marca) { PUB.cuenta = marca; PUB.id = null; wInicio = null; }
     // NUEVO v21.16 (idea 28): con cuánto EMPEZÓ esta corrida (el tablero muestra "93 % (empezó en 81 %)") y la salud (idea 20)
     if (!wInicio && s.widgets && s.widgets.completion != null) wInicio = { completion: s.widgets.completion, avg: s.widgets.avg };
     datos.inicio = wInicio; datos.salud = Diag.salud(t, null); datos.freno = frenoMotivo;
     // AJUSTADA v21.16: + marcas invisibles para el panel del teléfono y el job "preparar" (¿corre, terminó, en qué corrida?)
     const estado = fin ? (pararYa ? 'parado' : 'fin') : 'corriendo', ah = t && t.ahora;
-    const blob = { cuenta: String(CUENTA), huella, nombre: NOMBRE, curso: datos.curso, comp: datos.widgets.completion ?? null, avg: datos.widgets.avg ?? null, ini: wInicio, estado, run: process.env.GITHUB_RUN_ID || '',
+    const blob = { cuenta: String(CUENTA), huella, nombre: NOMBRE, curso: datos.curso, cursoPedido: CURSO || null, comp: datos.widgets.completion ?? null, avg: datos.widgets.avg ?? null, ini: wInicio, estado, run: process.env.GITHUB_RUN_ID || '',
       login: loginEstado, ahora: ah ? `U${ah.u} · L${ah.l} · ${ah.paso || ''}${ah.contador ? ' ' + ah.contador : ''}` : null, min: datos.minutos, salud: datos.salud, freno: frenoMotivo, hora: new Date().toISOString(), v: (BOT.match(/const V = '([^']+)'/) || [])[1] || null,
       tot: datos.mapa && datos.mapa.widgets && datos.mapa.widgets.tiempo ? `${datos.mapa.widgets.tiempo.h} h ${datos.mapa.widgets.tiempo.m} min` : null };
-    const md = dibujar(Object.assign({ titulo: `${NOMBRE} (cuenta ${CUENTA})` }, datos)) +
-      `\n<!-- estado:${estado} run:${process.env.GITHUB_RUN_ID || ''} cuenta:${CUENTA} -->\n<!-- datos:${Buffer.from(JSON.stringify(blob)).toString('base64')} -->`;
+    const metadatos = `\n<!-- estado:${estado} run:${process.env.GITHUB_RUN_ID || ''} cuenta:${CUENTA} -->\n<!-- datos:${Buffer.from(JSON.stringify(blob)).toString('base64')} -->`;
+    const md = metadatos + '\n' + dibujar(Object.assign({ titulo: `${NOMBRE} (cuenta ${CUENTA})` }, datos));
     try { fs.writeFileSync(path.join(OUT, 'tablero.md'), md); } catch (e) {}
     const ok = await PUB.publicar(md);   // AJUSTADA v21.13: con el nombre (Hugo: "colócales sus nombres para saber quiénes son")
     if (!ok && PUB.ultimoError && !PUB.avisado) { PUB.avisado = true; log('⚠ No pude actualizar el tablero en vivo:', PUB.ultimoError); }
@@ -416,8 +480,10 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
 
   async function guardar() {
     try {
-      const datos = await page.evaluate(() => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^ed:/.test(k) && k !== 'ed:running:v1') o[k] = localStorage.getItem(k); } return o; });
-      if (Object.keys(datos).length) fs.writeFileSync(EST, JSON.stringify(datos));
+      const datos = await page.evaluate(() => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^ed:/.test(k) && !['ed:running:v1', 'ed:nube:arrancado'].includes(k)) o[k] = localStorage.getItem(k); } return o; });
+      if (curso) datos['ed:nube:curso'] = curso;
+      const sw = JSON.parse(datos['ed:sweep:v1'] || 'null');
+      if (Object.keys(datos).length && (!CURSO || sw?.cursoConfirmado)) fs.writeFileSync(EST, JSON.stringify(datos));
       // NUEVO v21.16: lo que el Explorador aprendió (qué acción marcó cada tipo de pantalla) también va en el zip
       if (datos['ed:aprendido:v1']) { try { fs.writeFileSync(path.join(OUT, 'aprendido.json'), JSON.stringify(JSON.parse(datos['ed:aprendido:v1']), null, 1)); } catch (e) {} }
       // NUEVO v21.13: lo cosechado por esta cuenta va al banco de SU curso (lo de la cuenta manda)
@@ -437,8 +503,7 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
         prev.sort((a, b) => (a.num || 0) - (b.num || 0));
         fs.writeFileSync(RC, JSON.stringify(prev, null, 1));
       } catch (e) {}
-      const sw = await page.evaluate(() => localStorage.getItem('ed:sweep:v1')).catch(() => null);
-      if (sw) fs.writeFileSync(path.join(OUT, 'barrido.json'), sw);
+      if (sw) fs.writeFileSync(path.join(OUT, 'barrido.json'), datos['ed:sweep:v1']);
       log(`💾 Memoria guardada (${Object.keys(datos).length} claves)`);
     } catch (e) { log('No pude guardar:', e.message); }
   }

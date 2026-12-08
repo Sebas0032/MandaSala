@@ -68,10 +68,20 @@ async function liberar(id) {
   while (Date.now() - t < 6 * 60000) { await sleep(30000); if (!(await ocupada())) { log(`✅ La cuenta ${id} quedó libre`); return; } }
   log(`⚠ La cuenta ${id} sigue ocupada tras 6 min → entro igual (ED cerrará la otra sesión)`);
 }
+const cursoInput = (process.env.CURSO || '').trim();
+const cursosPorCuenta = cursoInput.startsWith('{') ? JSON.parse(cursoInput) : null;
+function cursoDe(id) {
+  if (!cursosPorCuenta) return cursoInput;
+  const clave = id.toUpperCase();
+  if (!Object.hasOwn(cursosPorCuenta, clave)) return '';
+  if (typeof cursosPorCuenta[clave] !== 'string') throw new Error('El curso de la cuenta ' + id + ' debe ser un título.');
+  return cursosPorCuenta[clave].trim();
+}
 function arrancar(id, k) {
   // cada slot trae su secret: ED_CUENTA_S<k> (secret ED_CUENTA_<APODO>) / ED_USER_S<k> / ED_PASS_S<k> (los viejos)
   const env = Object.assign({}, process.env, {
     CUENTA: id, SALIDA: path.join(RAIZ, 'salida', id), BANCO_SALIDA: path.join(RAIZ, 'banco-salida', id),
+    CURSO: cursoDe(id),
     ED_CUENTA: process.env['ED_CUENTA_S' + k] || '', ED_USER: process.env['ED_USER_S' + k] || '', ED_PASS: process.env['ED_PASS_S' + k] || ''
   });
   for (const x of [1, 2, 3, 4]) { delete env['ED_CUENTA_S' + x]; delete env['ED_USER_S' + x]; delete env['ED_PASS_S' + x]; }   // cada cuenta ve SOLO lo suyo
@@ -102,7 +112,24 @@ async function ordenes() {
 
 (async () => {
   log(`Grupo de ${ids.length} cuenta(s) en esta máquina: ${ids.join(', ')}`);
-  for (let k = 0; k < ids.length; k++) { if (k) await sleep(20000); await liberar(ids[k]); await liberarPorHuella(ids[k], k + 1); arrancar(ids[k], k + 1); }
+  for (let k = 0; k < ids.length; k++) {
+    if (k) await sleep(20000);
+    const id = ids[k];
+    if (process.env.MODO === 'cursos' && process.env.GH_TOKEN && process.env.GITHUB_REPOSITORY) {
+      const { corriendoEnOtras } = require('./cuentas');
+      const ocupadas = await corriendoEnOtras({
+        token: process.env.GH_TOKEN, repo: process.env.GITHUB_REPOSITORY, api: API, runId: RUN, issue: process.env.TABLERO_ISSUE
+      });
+      if (ocupadas.has(id.toUpperCase()) || (await porHuella(huellaDe(k + 1))).length) {
+        log(`⚠ La cuenta ${id} está ocupada. Espera a que termine su corrida y vuelve a buscar cursos.`);
+        continue;
+      }
+    } else {
+      await liberar(id);
+      await liberarPorHuella(id, k + 1);
+    }
+    arrancar(id, k + 1);
+  }
   let n = 0;
   while ([...hijos.values()].some(h => h.codigo == null)) {
     await sleep(10000); n++;
