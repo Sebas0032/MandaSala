@@ -199,8 +199,13 @@ if (!USER || !PASS) { console.error(`No hay usuario/contraseña para la cuenta $
     }
     const u = page.locator('input[name="userName"]');
     try { await u.waitFor({ state: 'visible', timeout: 40000 }); } catch (e) { log('No apareció el formulario (¿ya había sesión?)'); return true; }   // AJUSTADA v21.14: 40 s
-    await u.fill(USER);
-    await page.locator('input[name="password"]').fill(PASS);
+    // El formulario de ED puede quedar en login si solo recibe el evento de fill.
+    // Escribir también genera los eventos de teclado que procesa el formulario.
+    const p = page.locator('input[name="password"]');
+    await u.fill('');
+    await p.fill('');
+    await u.pressSequentially(USER);
+    await p.pressSequentially(PASS);
     await page.waitForFunction(() => { const b = document.querySelector('#submit1'); return b && !b.disabled; }, null, { timeout: 10000 }).catch(() => {});
     await page.locator('#submit1').click({ timeout: 8000 }).catch(() => {});
     // NUEVO v21.7 (corrida de Nelson: no pudo volver a entrar): si la sesión anterior sigue abierta, ED muestra
