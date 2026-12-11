@@ -310,6 +310,16 @@ class TestSweep {
         promedio == null ? 'el promedio no está disponible' : 'el promedio es ' + promedio + '%';
       return this.terminarCursos(s, 'tests_bridge_sin_verificar', 'TOEIC Bridge: no se pudo confirmar el 100 % (' + detalle + ').');
     }
+    const porReabrir = pendientes.filter(p => p.leccion > 0 && !Corrida.fallos('test100|' + p.unidad + '|' + p.leccion));
+    if (!s.reintentoTestsBridge && s.mode === 'tests' && porReabrir.length) {
+      Object.assign(s, {
+        reintentoTestsBridge: true, verificarTestsBridge: false, phase: 'home', objetivos: porReabrir,
+        objHechos: [], lessonsDone: [], unitsDone: []
+      });
+      StorageManager.setRun(null);
+      this.set(s);
+      return { did: 'reanudar_tests_bridge', pendientes: porReabrir.length };
+    }
     const detalle = pendientes.map(p => 'U' + p.unidad + ' L' + p.leccion + ' ' + p.test + '%').join(', ');
     return this.terminarCursos(s, 'tests_bridge_pendientes', 'TOEIC Bridge: quedan tests sin 100 % (' + detalle + ').');
   }
@@ -369,7 +379,7 @@ class TestSweep {
         const s2 = this.get();
         Object.assign(s2, { active: true, mode: s2.modoInicial || (s2.testsHechos ? 'completar' : s2.mode), phase: 'home', unitsDone: [], lessonsDone: [], objHechos: [], objetivos: null, resultados: [], testsHechos: false,
           mapaHecho: false, sinMapa: false, ut: null, repaso: false, repasoHecho: false, verificado: false,
-          verificarTestsBridge: false, widgets: this.leerWidgets(),
+          verificarTestsBridge: false, reintentoTestsBridge: false, widgets: this.leerWidgets(),
           cursoObjetivo: c, cursosHechos: s.cursosHechos, inicio: new Date().toISOString(), fin: null });
         ProgressMap.set(null);
         if (s2.mode !== 'completar' && s2.mode !== 'tests') s2.mode = 'completar';

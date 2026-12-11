@@ -968,6 +968,10 @@ async function probarTestsBridge() {
         { n: 0, nombre: 'Unit Test', test: null, terminado: false }
       ] }] };
       ProgressMap.set(mapa);
+      const barrido = { ...estado, mode: 'tests' };
+      const reanuda = TestSweep.verificarTestsBridge(barrido).did;
+      barrido.verificarTestsBridge = true;
+      const tope = TestSweep.verificarTestsBridge(barrido).did;
       const pendiente = TestSweep.verificarTestsBridge(estado);
       mapa.widgets.avg = 100;
       mapa.unidades[0].lecciones[0].test = 100;
@@ -976,11 +980,12 @@ async function probarTestsBridge() {
       const quiz = TestManager.inTest();
       const omiteExamen = (await UnitTests.enHome({}, true)) === null;
       return { clavesDistintas: clave3 !== clave7, antiguas, mismaUnidad, otraUnidad,
-        verificacion: verificacion.did, pendiente: pendiente.did, todosAl100, quiz, omiteExamen, error: estado.errorCurso };
+        verificacion: verificacion.did, pendiente: pendiente.did, reanuda, tope, todosAl100, quiz, omiteExamen, error: estado.errorCurso };
     }
   });
   assert.deepEqual(out.v, { clavesDistintas: true, antiguas: false, mismaUnidad: true, otraUnidad: false,
-    verificacion: 'verificar_tests_bridge', pendiente: 'tests_bridge_pendientes', todosAl100: true, quiz: true, omiteExamen: true,
+    verificacion: 'verificar_tests_bridge', pendiente: 'tests_bridge_pendientes', reanuda: 'reanudar_tests_bridge',
+    tope: 'tests_bridge_pendientes', todosAl100: true, quiz: true, omiteExamen: true,
     error: 'TOEIC Bridge: quedan tests sin 100 % (U3 L2 20%).' });
   console.log('✓ TOEIC Bridge: aislamiento por unidad y verificación de notas pendientes');
 }
