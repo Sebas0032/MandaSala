@@ -35,8 +35,7 @@ class TestSweep {
   static stop() { const s = this.get(); if (s) { s.active = false; this.set(s); } log('🧭 Barrido desactivado.'); }
 
   static unitNum() {
-    const t = txt(q('.learning__dropDownList_unitName')) || txt(q('.learning__dropDownList_CourseUnitInfo'));
-    return +((t.match(/Unit\s*(\d+)/i) || t.match(/(\d+)/) || [])[1] || 0);
+    return NavigationManager.unitNum();
   }
   static lessonKey() { return 'U' + this.unitNum() + '||' + NavigationManager.lessonLabel(); }
 
@@ -46,6 +45,7 @@ class TestSweep {
     if (!s.lessonsDone.includes(k)) s.lessonsDone.push(k);
     const ul = this.unitNum() + '|' + (+lessonNum(NavigationManager.lessonLabel()) || 0);   // NUEVO v21.8
     s.objHechos = s.objHechos || []; if (!s.objHechos.includes(ul)) s.objHechos.push(ul);
+    if (pct != null && pct < 100) Corrida.fallo('test100|' + ul);
     s.resultados.push({ unidad: this.unitNum(), leccion: NavigationManager.lessonLabel(), pct, nota });
     this.set(s);
     Tablero.test(pct);   // NUEVO v21.13
@@ -290,6 +290,29 @@ class TestSweep {
     else log('🎠 Cursos disponibles:', s.cursos);
     return { did, cursos: s.cursos || [] };
   }
+
+  static verificarTestsBridge(s) {
+    if (!NavigationManager.isToeicBridge(this.curso() || s.cursoObjetivo || s.cursoPedido)) return null;
+    if (!s.verificarTestsBridge) {
+      Object.assign(s, { verificarTestsBridge: true, mapaHecho: false, sinMapa: false });
+      this.set(s);
+      return { did: 'verificar_tests_bridge' };
+    }
+    const mapa = s.mapaHecho ? ProgressMap.get() : null;
+    if (!mapa?.unidades?.length) {
+      return this.terminarCursos(s, 'tests_bridge_sin_verificar', 'TOEIC Bridge: no se pudo verificar el 100 % en My Progress.');
+    }
+    const pendientes = ProgressMap.testsBajos(mapa).filter(p => !UnitTests.esFila(p.nombre));
+    const promedio = mapa.widgets?.avg;
+    if (!pendientes.length && promedio === 100 && mapa.unidades.every(u => u.locked || u.lecciones.length)) return null;
+    if (!pendientes.length) {
+      const detalle = promedio === 100 ? 'faltan detalles de alguna unidad' :
+        promedio == null ? 'el promedio no está disponible' : 'el promedio es ' + promedio + '%';
+      return this.terminarCursos(s, 'tests_bridge_sin_verificar', 'TOEIC Bridge: no se pudo confirmar el 100 % (' + detalle + ').');
+    }
+    const detalle = pendientes.map(p => 'U' + p.unidad + ' L' + p.leccion + ' ' + p.test + '%').join(', ');
+    return this.terminarCursos(s, 'tests_bridge_pendientes', 'TOEIC Bridge: quedan tests sin 100 % (' + detalle + ').');
+  }
   static async asegurarCurso(s) {
     const objetivo = s.cursoPedido || s.cursoObjetivo;
     if (s.listarCursos) {
@@ -345,7 +368,8 @@ class TestSweep {
         if (hechos.has(norm(c))) continue;
         const s2 = this.get();
         Object.assign(s2, { active: true, mode: s2.modoInicial || (s2.testsHechos ? 'completar' : s2.mode), phase: 'home', unitsDone: [], lessonsDone: [], objHechos: [], objetivos: null, resultados: [], testsHechos: false,
-          mapaHecho: false, sinMapa: false, ut: null, repaso: false, repasoHecho: false, verificado: false, widgets: this.leerWidgets(),
+          mapaHecho: false, sinMapa: false, ut: null, repaso: false, repasoHecho: false, verificado: false,
+          verificarTestsBridge: false, widgets: this.leerWidgets(),
           cursoObjetivo: c, cursosHechos: s.cursosHechos, inicio: new Date().toISOString(), fin: null });
         ProgressMap.set(null);
         if (s2.mode !== 'completar' && s2.mode !== 'tests') s2.mode = 'completar';
@@ -393,17 +417,20 @@ class TestSweep {
       { const r = await UnitTests.enHome(s, true); if (r) return r; }
       // NUEVO v21.17 — VERIFICACIÓN FINAL con My Progress: lo que cuenta es lo que ED marcó, no lo que el bot cree. Se
       // vuelve a leer el mapa UNA vez; si ED muestra unidades < 100 %, se recorren de nuevo (lo que ya falló 2 veces se salta)
-      if (!s.verificado && s.mapaHecho && CFG.verificarFinal !== false) {
+      const bajos = conMapa ? ProgressMap.testsBajos(m).filter(o => o.leccion > 0) : [];
+      const quedanTests = bajos.some(o => !Corrida.fallos('test100|' + o.unidad + '|' + o.leccion));
+      if (!s.verificado && s.mapaHecho && CFG.verificarFinal !== false && (!bajos.length || quedanTests)) {
         Object.assign(s, { verificado: true, mapaHecho: false, unitsDone: [] }); this.set(s);
         log('🔎 Verificación final: releo My Progress para ver qué marcó ED de verdad');
         return { did: 'verificar_my_progress' };
       }
-      if (!s.testsHechos && (conMapa ? ProgressMap.testsBajos(m).length > 0 || (s.widgets.avg != null && s.widgets.avg < 100) : s.widgets.avg != null && s.widgets.avg < 100)) {
+      if (!s.testsHechos && (bajos.length ? quedanTests : s.widgets.avg != null && s.widgets.avg < 100)) {
         // mapaHecho = false → se vuelve a leer My Progress (los puntajes pudieron cambiar) antes del barrido
         Object.assign(s, { mode: 'tests', phase: 'home', unitsDone: [], lessonsDone: [], objHechos: [], testsHechos: true, mapaHecho: false }); this.set(s);
         log('🧭 Unidades recorridas; promedio de tests', s.widgets.avg + '% → barrido de tests < 100');
         return { did: 'completar_a_tests' };
       }
+      { const r = this.verificarTestsBridge(s); if (r) return r; }
       { const r = await this.otroCurso(s); if (r) return r; }   // NUEVO v21.16: el siguiente curso del carrusel
       s.active = false; s.fin = new Date().toISOString(); this.set(s);
       log('🏁 COMPLETAR terminado.', s.widgets);
@@ -567,7 +594,8 @@ class TestSweep {
       const homeUrl = s.homeUrl || location.href.split('#')[0] + '#/home';
       if (!s.mapaHecho) {
         const mapa = await ProgressMap.leer();
-        Object.assign(s, { mapaHecho: true, sinMapa: !mapa.unidades.length, objetivos: ProgressMap.testsBajos(mapa).filter(o => o.leccion > 0), objHechos: s.objHechos || [], phase: 'home', homeUrl, widgets: mapa.widgets.completion != null ? { ...mapa.widgets, curso: s.cursoObjetivo || s.widgets?.curso } : s.widgets });
+        const objetivos = ProgressMap.testsBajos(mapa).filter(o => o.leccion > 0 && !Corrida.fallos('test100|' + o.unidad + '|' + o.leccion));
+        Object.assign(s, { mapaHecho: true, sinMapa: !mapa.unidades.length, objetivos, objHechos: s.objHechos || [], phase: 'home', homeUrl, widgets: mapa.widgets.completion != null || s.verificarTestsBridge ? { ...mapa.widgets, curso: s.cursoObjetivo || s.widgets?.curso } : s.widgets });
         this.set(s);
         if (!mapa.unidades.length) Reporter.capture('my_progress_sin_unidades');
       }
@@ -600,10 +628,11 @@ class TestSweep {
       // NUEVO v21.11: un Unit Test a medio camino (buscándolo o recién salido de él)
       if (s.ut && s.ut.actual) { const r = await UnitTests.enHome(s, s.mode === 'completar'); if (r) return r; }
       if (s.mode !== 'completar' && s.mapaHecho && Array.isArray(s.objetivos)) {   // NUEVO v21.8: barrido con mapa
-        const o = this.pendientesObj(s)[0];
+        const o = s.verificarTestsBridge ? null : this.pendientesObj(s)[0];
         if (!o) {
           // NUEVO v21.11: antes de terminar, los Unit Tests < 100 (según My Progress)
-          { const r = await UnitTests.enHome(s, false); if (r) return r; }
+          if (!s.verificarTestsBridge) { const r = await UnitTests.enHome(s, false); if (r) return r; }
+          { const r = this.verificarTestsBridge(s); if (r) return r; }
           { const r = await this.otroCurso(s); if (r) return r; }   // NUEVO v21.16: el siguiente curso del carrusel
           s.active = false; s.fin = new Date().toISOString(); this.set(s);
           // AJUSTADA v21.11: el mensaje decía "no quedan tests < 100" aunque quedara uno del que se rindió
@@ -619,11 +648,16 @@ class TestSweep {
         return { did: 'sweep_open_unit', unidad: u.n, leccion: o.leccion };
       }
       if (s.mode === 'completar') return await this.completarHome(s);
+      if (s.verificarTestsBridge) {
+        const r = this.verificarTestsBridge(s);
+        if (r) return r;
+      }
       s.widgets = this.leerWidgets(); this.set(s);
       const units = this.unidades();
       // AJUSTADA v21.6: todas las unidades aún no revisadas en este barrido (antes solo las posteriores a la última)
       const sig = units.filter(u => !s.unitsDone.includes(u.n)).sort((a, b) => a.n - b.n)[0];
       if (!sig) {
+        { const r = this.verificarTestsBridge(s); if (r) return r; }
         { const r = await this.otroCurso(s); if (r) return r; }   // NUEVO v21.16: el siguiente curso del carrusel
         s.active = false; s.fin = new Date().toISOString(); this.set(s);
         log('🏁 BARRIDO COMPLETO. Resultados:', s.resultados);

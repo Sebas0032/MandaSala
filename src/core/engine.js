@@ -94,6 +94,11 @@ class MainEngine {
     await NavigationManager.handleModals();
     { const sw = await TestSweep.lessonStep(); if (sw) return sw; }   // NUEVO v20.8: barrido de tests
 
+    if (NavigationManager.isToeicBridge() && !TestSweep.unitNum() &&
+        (TestManager.isTestStart() || TestManager.isScore() || TestManager.isReview() || TestManager.inTest())) {
+      throw new Error('ED_TEST_UNIT_UNKNOWN: No pude identificar la unidad del test de TOEIC Bridge.');
+    }
+
     if (TestManager.isTestStart()) {
       const key = NavigationManager.testKey();
       // NUEVO v21.9 — corrida de Jose (01/11): tras rendirse con un test (97 % tras los reintentos), "voy a lo
@@ -188,7 +193,7 @@ class MainEngine {
 
     if (TestManager.isReview()) {
       const run = StorageManager.getRun();
-      const key = (run && run.key) ? run.key : NavigationManager.testKey();
+      const key = run?.key && NavigationManager.testKeyInCurrentScope(run.key) ? run.key : NavigationManager.testKey();
       return await TestManager.harvestReview(key);
     }
 

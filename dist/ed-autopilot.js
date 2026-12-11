@@ -1,5 +1,5 @@
 /* =====================================================================
-   ED-Autopilot v21.20  —  ARCHIVO GENERADO, NO LO EDITES A MANO
+   ED-Autopilot v21.22  —  ARCHIVO GENERADO, NO LO EDITES A MANO
    ---------------------------------------------------------------------
    Fuente: src/ del repo github.com/Sebas0032/MandaSala  →  node build.js
    Pégalo en la consola (F12) de English Discoveries y luego: __ed.auto()
@@ -17,7 +17,7 @@
   //  EXPONE:     V
   // =====================================================================
 
-  const V = '21.20';   // ← ÚNICO lugar donde se cambia la versión
+  const V = '21.22';   // ← ÚNICO lugar donde se cambia la versión
 
   // NUEVO v21.7 — dentro de un MARCO (iframe) NO corre el bot completo. En la nube se inyectaba en todos los
   // marcos y llegaba a haber varios bots a la vez (corrida de Nelson, 01/11). En un marco solo se atiende el aviso
@@ -104,12 +104,16 @@
   // AJUSTADA v20.1 (fix de v18.12 que estaba en v19.8): "no ha respondido" — antes decía "no ha responder"
   const RE_SUBMIT_POPUP = /(haven'?t answered|submit the test|no ha respond(?:ido|er)|no respondiste|enviar la prueba)/i;
   // RECUPERADAS de v17 (v20.1): ítems de los desplegables y botón para repetir un test
-  const RE_TEST_ITEM = /^\d+\.\s*(Test|Prueba|Examen|Let'?s review|Review|Repasemos|Repaso|Repase)\b/i;
+  // AJUSTADA v21.21 — TOEIC Bridge llama a su test "TOEIC Bridge Quiz" (no "Test"). Antes no lo reconocía como test:
+  // contestaba cada pregunta con el mapa global por texto (ed:answers:v1), y como todas se llaman "1.", "2." ese mapa
+  // chocaba entre TODOS los tests del curso → respuestas equivocadas iguales en todas las cuentas (promedio ~65 %).
+  // Ahora "Quiz" cuenta como test, y además se admite texto antes de la palabra clave (p. ej. "TOEIC Bridge Quiz").
+  const RE_TEST_ITEM = /^\d+\.\s*(?:.*\b)?(Test|Prueba|Examen|Quiz|Let'?s review|Review|Repasemos|Repaso|Repase)\b/i;
   const RE_ST_DONE = /(Completed|Completad[oa]|Terminad[oa]|\b100\s*%)\s*$/i;   // "100 %" es NUEVO (sin confirmar en ED)
   const RE_RETAKE = /^(Retake( Test)?|Try again|Start again|Start Test|Reintentar|Volver a (intentar|hacer)|Comenzar prueba)$/i;
   const RE_DONE = /(Completed|Completad[oa]|Terminad[oa]|Finalizad[oa])/i;
   // NUEVO (de v17): etiqueta de step que corresponde a un test
-  const RE_TEST_STEP = /^(?:Step|Paso)\s*\d+\s*:\s*(Test|Prueba|Examen|Let'?s review|Review|Repasemos|Repaso|Repase)\s*$/i;
+  const RE_TEST_STEP = /^(?:Step|Paso)\s*\d+\s*:\s*(?:.*\b)?(Test|Prueba|Examen|Quiz|Let'?s review|Review|Repasemos|Repaso|Repase)\s*$/i;
 
   const RE_TAB_CORRECT = /^\W*(correct\s*answers?|respuestas?\s*correctas?)(\s*\(?\d+\)?)?\W*$/i;
   const RE_TAB_YOURS = /^\W*(your\s*answers?|(tus?|su|mis)\s*respuestas?)(\s*\(?\d+\)?)?\W*$/i;
@@ -1044,7 +1048,27 @@
   class NavigationManager {
     static lessonLabel() { return txt(q('.learning__dropDownListTitleW--lessons')); }
     static stepLabel() { return txt(q('.learning__dropDownListTitleW--steps')); }
-    static testKey() { return this.lessonLabel() + '||' + this.stepLabel(); }
+    // AJUSTADA v21.22 — la clave de un test lleva la UNIDAD al final ("Lesson 2: ...||Step 3: TOEIC Bridge Quiz||U4").
+    // POR QUÉ: Rodrigo, Zoe y las demás cuentas del curso TOEIC Bridge quedaban en el MISMO puntaje bajo en los mismos
+    // quizzes. En ese curso las 8 unidades repiten los mismos nombres de lección y de step, así que la clave vieja
+    // (lección||step) juntaba los 8 quizzes en uno: el banco guardaba las respuestas de la unidad 4 y el bot las
+    // ponía en la unidad 1 (visto en ED real el 08/12/2026: el banco tenía audios b2loay… y la unidad 1 usa b2loau…).
+    // La unidad va AL FINAL para que split('||') siga dando [lección, step]. Sin unidad legible → la clave de siempre.
+    static unitNum() {
+      const t = txt(q('.learning__dropDownList_unitName')) || txt(q('.learning__dropDownList_CourseUnitInfo'));
+      return +((t.match(/Unit\s*(\d+)/i) || t.match(/(\d+)/) || [])[1] || 0);
+    }
+    static keyFor(lesson, step) { const u = this.unitNum(); return lesson + '||' + step + (u ? '||U' + u : ''); }
+    static testKey() { return this.keyFor(this.lessonLabel(), this.stepLabel()); }
+
+    static isToeicBridge(course = TestSweep.curso() || TestSweep.get()?.cursoObjetivo) {
+      return /\bTOEIC\s+Bridge\b/i.test(course || '');
+    }
+
+    static testKeyInCurrentScope(key) {
+      const unit = String(key || '').match(/\|\|U(\d+)$/)?.[1];
+      return unit ? +unit === this.unitNum() : !this.isToeicBridge();
+    }
 
     static counter() {
       const m = [...(document.body.innerText || '').matchAll(/(?<![:\d])(\d{1,2})\s*\/\s*(\d{1,2})(?![:\d])/g)];
@@ -1203,7 +1227,8 @@
     // ¿Este step del desplegable está pendiente? (los tests con puntaje < 100 cuentan como pendientes)
     static stepPending(lessonLbl, itemText) {
       const n = (itemText.match(/^(\d+)/) || [])[1];
-      const key = lessonLbl + '||Step ' + n + ': ' + this.stepItemName(itemText);
+      // AJUSTADA v21.22: la misma clave que NavigationManager.testKey() (con la unidad)
+      const key = NavigationManager.keyFor(lessonLbl, 'Step ' + n + ': ' + this.stepItemName(itemText));
       if (RE_TEST_ITEM.test(itemText)) {
         const sc = StorageManager.getScores()[key];
         if (sc === 100) return false;
@@ -1232,7 +1257,8 @@
       const ls = this.items('lessons').filter(x => /^\d+\s*\./.test(x.t));
       // AJUSTADA v21.10 — 2.ª corrida de Jose (unidad 12, 40 min): un 97 % de "Lesson 3: Present Simple: Review" (unidad
       // 14) mandaba a "3. Drama" (unidad 12, ya completa) porque solo se comparaba el NÚMERO. Ahora número Y nombre.
-      const mismaLeccion = (k, x) => lessonNum(k) === (x.t.match(/^(\d+)/) || [])[1] &&
+      // AJUSTADA v21.22: si la clave trae unidad (||U4) y no es la unidad de ahora, no es esta lección (TOEIC Bridge repite nombres)
+      const mismaLeccion = (k, x) => NavigationManager.testKeyInCurrentScope(k) && lessonNum(k) === (x.t.match(/^(\d+)/) || [])[1] &&
         norm(k.split('||')[0].replace(/^(?:Lesson|Lecci[oó]n)\s*\d+\s*:\s*/i, '')) === norm(this.stepItemName(x.t));
       const target = ls.find(x => !x.cur && !RE_ST_DONE.test(x.t)) ||
         ls.find(x => !x.cur && Object.entries(StorageManager.getScores()).some(([k, v]) => v < 100 && mismaLeccion(k, x)));
@@ -1376,8 +1402,7 @@
     static stop() { const s = this.get(); if (s) { s.active = false; this.set(s); } log('🧭 Barrido desactivado.'); }
 
     static unitNum() {
-      const t = txt(q('.learning__dropDownList_unitName')) || txt(q('.learning__dropDownList_CourseUnitInfo'));
-      return +((t.match(/Unit\s*(\d+)/i) || t.match(/(\d+)/) || [])[1] || 0);
+      return NavigationManager.unitNum();
     }
     static lessonKey() { return 'U' + this.unitNum() + '||' + NavigationManager.lessonLabel(); }
 
@@ -1387,6 +1412,7 @@
       if (!s.lessonsDone.includes(k)) s.lessonsDone.push(k);
       const ul = this.unitNum() + '|' + (+lessonNum(NavigationManager.lessonLabel()) || 0);   // NUEVO v21.8
       s.objHechos = s.objHechos || []; if (!s.objHechos.includes(ul)) s.objHechos.push(ul);
+      if (pct != null && pct < 100) Corrida.fallo('test100|' + ul);
       s.resultados.push({ unidad: this.unitNum(), leccion: NavigationManager.lessonLabel(), pct, nota });
       this.set(s);
       Tablero.test(pct);   // NUEVO v21.13
@@ -1631,6 +1657,29 @@
       else log('🎠 Cursos disponibles:', s.cursos);
       return { did, cursos: s.cursos || [] };
     }
+
+    static verificarTestsBridge(s) {
+      if (!NavigationManager.isToeicBridge(this.curso() || s.cursoObjetivo || s.cursoPedido)) return null;
+      if (!s.verificarTestsBridge) {
+        Object.assign(s, { verificarTestsBridge: true, mapaHecho: false, sinMapa: false });
+        this.set(s);
+        return { did: 'verificar_tests_bridge' };
+      }
+      const mapa = s.mapaHecho ? ProgressMap.get() : null;
+      if (!mapa?.unidades?.length) {
+        return this.terminarCursos(s, 'tests_bridge_sin_verificar', 'TOEIC Bridge: no se pudo verificar el 100 % en My Progress.');
+      }
+      const pendientes = ProgressMap.testsBajos(mapa).filter(p => !UnitTests.esFila(p.nombre));
+      const promedio = mapa.widgets?.avg;
+      if (!pendientes.length && promedio === 100 && mapa.unidades.every(u => u.locked || u.lecciones.length)) return null;
+      if (!pendientes.length) {
+        const detalle = promedio === 100 ? 'faltan detalles de alguna unidad' :
+          promedio == null ? 'el promedio no está disponible' : 'el promedio es ' + promedio + '%';
+        return this.terminarCursos(s, 'tests_bridge_sin_verificar', 'TOEIC Bridge: no se pudo confirmar el 100 % (' + detalle + ').');
+      }
+      const detalle = pendientes.map(p => 'U' + p.unidad + ' L' + p.leccion + ' ' + p.test + '%').join(', ');
+      return this.terminarCursos(s, 'tests_bridge_pendientes', 'TOEIC Bridge: quedan tests sin 100 % (' + detalle + ').');
+    }
     static async asegurarCurso(s) {
       const objetivo = s.cursoPedido || s.cursoObjetivo;
       if (s.listarCursos) {
@@ -1686,7 +1735,8 @@
           if (hechos.has(norm(c))) continue;
           const s2 = this.get();
           Object.assign(s2, { active: true, mode: s2.modoInicial || (s2.testsHechos ? 'completar' : s2.mode), phase: 'home', unitsDone: [], lessonsDone: [], objHechos: [], objetivos: null, resultados: [], testsHechos: false,
-            mapaHecho: false, sinMapa: false, ut: null, repaso: false, repasoHecho: false, verificado: false, widgets: this.leerWidgets(),
+            mapaHecho: false, sinMapa: false, ut: null, repaso: false, repasoHecho: false, verificado: false,
+            verificarTestsBridge: false, widgets: this.leerWidgets(),
             cursoObjetivo: c, cursosHechos: s.cursosHechos, inicio: new Date().toISOString(), fin: null });
           ProgressMap.set(null);
           if (s2.mode !== 'completar' && s2.mode !== 'tests') s2.mode = 'completar';
@@ -1734,17 +1784,20 @@
         { const r = await UnitTests.enHome(s, true); if (r) return r; }
         // NUEVO v21.17 — VERIFICACIÓN FINAL con My Progress: lo que cuenta es lo que ED marcó, no lo que el bot cree. Se
         // vuelve a leer el mapa UNA vez; si ED muestra unidades < 100 %, se recorren de nuevo (lo que ya falló 2 veces se salta)
-        if (!s.verificado && s.mapaHecho && CFG.verificarFinal !== false) {
+        const bajos = conMapa ? ProgressMap.testsBajos(m).filter(o => o.leccion > 0) : [];
+        const quedanTests = bajos.some(o => !Corrida.fallos('test100|' + o.unidad + '|' + o.leccion));
+        if (!s.verificado && s.mapaHecho && CFG.verificarFinal !== false && (!bajos.length || quedanTests)) {
           Object.assign(s, { verificado: true, mapaHecho: false, unitsDone: [] }); this.set(s);
           log('🔎 Verificación final: releo My Progress para ver qué marcó ED de verdad');
           return { did: 'verificar_my_progress' };
         }
-        if (!s.testsHechos && (conMapa ? ProgressMap.testsBajos(m).length > 0 || (s.widgets.avg != null && s.widgets.avg < 100) : s.widgets.avg != null && s.widgets.avg < 100)) {
+        if (!s.testsHechos && (bajos.length ? quedanTests : s.widgets.avg != null && s.widgets.avg < 100)) {
           // mapaHecho = false → se vuelve a leer My Progress (los puntajes pudieron cambiar) antes del barrido
           Object.assign(s, { mode: 'tests', phase: 'home', unitsDone: [], lessonsDone: [], objHechos: [], testsHechos: true, mapaHecho: false }); this.set(s);
           log('🧭 Unidades recorridas; promedio de tests', s.widgets.avg + '% → barrido de tests < 100');
           return { did: 'completar_a_tests' };
         }
+        { const r = this.verificarTestsBridge(s); if (r) return r; }
         { const r = await this.otroCurso(s); if (r) return r; }   // NUEVO v21.16: el siguiente curso del carrusel
         s.active = false; s.fin = new Date().toISOString(); this.set(s);
         log('🏁 COMPLETAR terminado.', s.widgets);
@@ -1908,7 +1961,8 @@
         const homeUrl = s.homeUrl || location.href.split('#')[0] + '#/home';
         if (!s.mapaHecho) {
           const mapa = await ProgressMap.leer();
-          Object.assign(s, { mapaHecho: true, sinMapa: !mapa.unidades.length, objetivos: ProgressMap.testsBajos(mapa).filter(o => o.leccion > 0), objHechos: s.objHechos || [], phase: 'home', homeUrl, widgets: mapa.widgets.completion != null ? { ...mapa.widgets, curso: s.cursoObjetivo || s.widgets?.curso } : s.widgets });
+          const objetivos = ProgressMap.testsBajos(mapa).filter(o => o.leccion > 0 && !Corrida.fallos('test100|' + o.unidad + '|' + o.leccion));
+          Object.assign(s, { mapaHecho: true, sinMapa: !mapa.unidades.length, objetivos, objHechos: s.objHechos || [], phase: 'home', homeUrl, widgets: mapa.widgets.completion != null || s.verificarTestsBridge ? { ...mapa.widgets, curso: s.cursoObjetivo || s.widgets?.curso } : s.widgets });
           this.set(s);
           if (!mapa.unidades.length) Reporter.capture('my_progress_sin_unidades');
         }
@@ -1941,10 +1995,11 @@
         // NUEVO v21.11: un Unit Test a medio camino (buscándolo o recién salido de él)
         if (s.ut && s.ut.actual) { const r = await UnitTests.enHome(s, s.mode === 'completar'); if (r) return r; }
         if (s.mode !== 'completar' && s.mapaHecho && Array.isArray(s.objetivos)) {   // NUEVO v21.8: barrido con mapa
-          const o = this.pendientesObj(s)[0];
+          const o = s.verificarTestsBridge ? null : this.pendientesObj(s)[0];
           if (!o) {
             // NUEVO v21.11: antes de terminar, los Unit Tests < 100 (según My Progress)
-            { const r = await UnitTests.enHome(s, false); if (r) return r; }
+            if (!s.verificarTestsBridge) { const r = await UnitTests.enHome(s, false); if (r) return r; }
+            { const r = this.verificarTestsBridge(s); if (r) return r; }
             { const r = await this.otroCurso(s); if (r) return r; }   // NUEVO v21.16: el siguiente curso del carrusel
             s.active = false; s.fin = new Date().toISOString(); this.set(s);
             // AJUSTADA v21.11: el mensaje decía "no quedan tests < 100" aunque quedara uno del que se rindió
@@ -1960,11 +2015,16 @@
           return { did: 'sweep_open_unit', unidad: u.n, leccion: o.leccion };
         }
         if (s.mode === 'completar') return await this.completarHome(s);
+        if (s.verificarTestsBridge) {
+          const r = this.verificarTestsBridge(s);
+          if (r) return r;
+        }
         s.widgets = this.leerWidgets(); this.set(s);
         const units = this.unidades();
         // AJUSTADA v21.6: todas las unidades aún no revisadas en este barrido (antes solo las posteriores a la última)
         const sig = units.filter(u => !s.unitsDone.includes(u.n)).sort((a, b) => a.n - b.n)[0];
         if (!sig) {
+          { const r = this.verificarTestsBridge(s); if (r) return r; }
           { const r = await this.otroCurso(s); if (r) return r; }   // NUEVO v21.16: el siguiente curso del carrusel
           s.active = false; s.fin = new Date().toISOString(); this.set(s);
           log('🏁 BARRIDO COMPLETO. Resultados:', s.resultados);
@@ -2025,6 +2085,7 @@
 
     // En el Home. Devuelve una acción, o null si no hay Unit Tests que hacer (sigue el flujo de siempre).
     static async enHome(s, todos) {
+      if (NavigationManager.isToeicBridge()) return null;
       const ut = this.estado(s);
       if (!ut.actual) {
         const p = this.pendientes(ProgressMap.get(), ut.hechos, todos);
@@ -2681,10 +2742,13 @@
       const quiere = mp => mp.flatMap(e => (e.texts && e.texts.length ? e.texts : [e.text])).filter(Boolean).map(norm);
       const hay = new Set(qa('.dnditem', m.bank).map(e => norm(txt(e))));
       const q0 = quiere(mapping);
+      // AJUSTADA v21.22: TestManager.ansDe() = clave con unidad, o la vieja si no hay
       if (!q0.length || q0.some(t => hay.has(t))) return null;
-      let todas = {}; try { todas = (StorageManager.getAns2() || {})[NavigationManager.testKey()] || {}; } catch (e) {}
+      const media = mediaSig();
+      const incluirAnteriores = !!media || !NavigationManager.isToeicBridge();
+      const { todas } = TestManager.ansDe(NavigationManager.testKey(), incluirAnteriores);
       for (const [idx, e] of Object.entries(todas)) {
-        if (!e || !Array.isArray(e.dnd)) continue;
+        if (!e || !Array.isArray(e.dnd) || TestManager.mediaChoca(e.media, media)) continue;
         const q = quiere(e.dnd);
         if (q.length && q.every(t => hay.has(t))) { log('🧩 Las preguntas cambiaron de orden: uso lo cosechado de la pregunta', idx, 'que calza con estas fichas'); return e.dnd; }
       }
@@ -2788,13 +2852,19 @@
       if (!test || !test.todas) return r;
       const nq = norm(qText), items = [];
       for (const [i, e] of Object.entries(test.todas)) (e && e.mcq || []).forEach((m, p) => { if (m && m.a && m.a.length) items.push({ idx: +i, pos: p, q: m.q, a: m.a, media: e.media || '' }); });
-      const iguales = items.filter(x => norm(x.q) === nq);
-      r.ambigua = new Set(iguales.map(x => JSON.stringify(x.a))).size > 1;
       const sig = test.media || '';
+      // NUEVO v21.22 — CANDADO: lo cosechado con otro audio/foto que no tiene nada que ver con el de ahora es de OTRA
+      // pregunta (en TOEIC Bridge, de otra unidad con el mismo nombre de lección). No se usa, y tampoco el mapa global
+      // por texto (r.bloqueada): mejor contestar cualquiera y que el review coseche lo bueno que repetir lo de otra unidad.
+      const choca = x => TestManager.mediaChoca(x.media, sig);
+      const todasIguales = items.filter(x => norm(x.q) === nq);
+      const iguales = todasIguales.filter(x => !choca(x));
+      r.bloqueada = todasIguales.length > 0 && !iguales.length;
+      r.ambigua = new Set(iguales.map(x => JSON.stringify(x.a))).size > 1;
       const porMedia = sig ? iguales.filter(x => x.media === sig) : [];
       const hit = porMedia.find(x => x.pos === pos) || (porMedia.length === 1 ? porMedia[0] : null);
       if (hit) { r.a = hit.a; r.como = hit.idx === test.idx ? 'pantalla' : 'audio'; return r; }
-      const aqui = items.find(x => x.idx === test.idx && x.pos === pos && norm(x.q) === nq);
+      const aqui = iguales.find(x => x.idx === test.idx && x.pos === pos);
       // la misma pantalla vale si no se sabe el audio de ahora o el de la cosecha (cosechas viejas no lo guardaban)
       if (aqui && (!sig || !aqui.media || aqui.media === sig)) { r.a = aqui.a; r.como = 'pantalla'; return r; }
       if (!r.ambigua && iguales.length) { r.a = iguales[0].a; r.como = 'texto'; return r; }
@@ -2805,7 +2875,7 @@
     static async solveMCQ(fallback = null, test = null) {
       log('☑️ [MCQ / Checkboxes] Seleccionando opciones correctas...');
       let marked = 0, fromKnown = 0;
-      const known = StorageManager.getAns();
+      const known = test && NavigationManager.isToeicBridge() ? {} : StorageManager.getAns();
       const sets = qa('.prMCQ__qaInnerSet');
       const como = [];
 
@@ -2859,9 +2929,9 @@
         // AJUSTADA v21.20: primero lo cosechado en ESTE test (ver respuestaDelTest); el mapa global por texto solo si el
         // texto de la pregunta no es ambiguo dentro del test. Sin datos del test → exactamente lo de antes.
         const dt = this.respuestaDelTest(test, qText, sets.indexOf(s));
-        let kv = dt.a ? (dt.a.length === 1 ? dt.a[0] : dt.a) : (dt.ambigua ? null : known[qText]);
-        if (dt.a) como.push(dt.como);
-        if (kv == null && fallback && !dt.ambigua) {
+        let kv = dt.a ? (dt.a.length === 1 ? dt.a[0] : dt.a) : ((dt.ambigua || dt.bloqueada) ? null : known[qText]);
+        if (dt.a) como.push(dt.como); else if (dt.bloqueada) como.push('candado');
+        if (kv == null && fallback && !dt.ambigua && !dt.bloqueada) {
           const hit = fallback.find(m => norm(m.q) === norm(qText)) || fallback[sets.indexOf(s)];
           if (hit && hit.a && hit.a.length) kv = hit.a.length === 1 ? hit.a[0] : hit.a;
         }
@@ -3853,7 +3923,36 @@
     // NUEVA: ¿ya hay respuestas cosechadas de este test?
     static hasAnswers(key) {
       const a2 = StorageManager.getAns2()[key];
-      return StorageManager.getKnown().includes(key) || !!(a2 && Object.keys(a2).length);
+      if (StorageManager.getKnown().includes(key) || !!(a2 && Object.keys(a2).length)) return true;
+      // NUEVO v21.22: lo cosechado con la clave vieja (sin unidad) también sirve, pero pasa por el candado del audio/foto
+      const b = this.baseKey(key);
+      return b !== key && Object.keys(this.ansDe(key).todas).length > 0;
+    }
+
+    // NUEVO v21.22 — clave sin la unidad del final (cosechas de antes de v21.22 y del banco viejo).
+    static baseKey(key) { return String(key || '').replace(/\|\|U\d+$/, ''); }
+    // NUEVO v21.22 — lo cosechado de este test: primero con la clave nueva (con unidad); si no hay nada, con la vieja.
+    // Lo de la clave vieja puede ser de OTRA unidad (TOEIC Bridge): por eso se marca `vieja` y cada respuesta pasa por
+    // el candado (mediaChoca): si su audio/foto no tiene nada que ver con el de la pregunta de ahora, no se usa.
+    // Se mezclan pregunta por pregunta (lo nuevo manda): así una cosecha a medias de antes de v21.22 no se pierde.
+    static ansDe(key, incluirAnteriores = true) {
+      const a2 = StorageManager.getAns2(), m = a2[key] || {}, b = this.baseKey(key);
+      const anteriores = (incluirAnteriores && b !== key && a2[b]) || {};
+      const v = NavigationManager.isToeicBridge()
+        ? Object.fromEntries(Object.entries(anteriores).filter(([, respuesta]) => respuesta?.media))
+        : anteriores;
+      const vieja = Object.keys(v).some(i => !(i in m));
+      return { todas: vieja ? Object.assign({}, v, m) : m, vieja };
+    }
+    // NUEVO v21.22 — ¿el audio/foto cosechado y el de ahora son de preguntas DISTINTAS? Los dos conocidos y ninguno
+    // contiene al otro. (No basta "sin nada en común": en TOEIC Bridge varias preguntas comparten el audio de
+    // instrucciones, p. ej. b2loayt102.mp3, y cambian la foto y el audio propios. Si uno contiene al otro es la misma
+    // pregunta con algo que todavía no cargó.)
+    static mediaChoca(a, b) {
+      if (!a || !b) return false;
+      const sa = new Set(String(a).split('|').filter(Boolean)), sb = new Set(String(b).split('|').filter(Boolean));
+      if (!sa.size || !sb.size) return false;
+      return ![...sa].every(x => sb.has(x)) && ![...sb].every(x => sa.has(x));
     }
 
     static findTab(re) {
@@ -4054,7 +4153,8 @@
         // AJUSTADA v21.20 — el mapa global por TEXTO de pregunta (ed:answers:v1) ya no guarda textos AMBIGUOS: si en este
         // test la misma pregunta ("Listen") tiene respuestas distintas en otra pantalla, guardar una sola pisaba las demás
         // (TOEIC 2 · U2 L4: quedaba "Listen" → B y el replay ponía B en las 5 → 40 %). La respuesta por pantalla sí se guarda.
-        const otras = [...Object.entries(ans2[key]).filter(([i]) => +i !== idx).flatMap(([, e]) => (e && e.mcq) || [])];
+        // AJUSTADA v21.22: también lo cosechado con la clave vieja (sin unidad) cuenta para ver si el texto es ambiguo
+        const otras = [...Object.entries(this.ansDe(key).todas).filter(([i]) => +i !== idx).flatMap(([, e]) => (e && e.mcq) || [])];
         for (const m of items) {
           if (!(m.q && m.a.length)) continue;
           saved++;
@@ -4108,10 +4208,12 @@
     // Si cae en la pantalla de puntaje, pulsa Retake. Si nada funciona, avisa y devuelve false.
     // ---------------------------------------------------------------
     static async reopenAfterReview(key) {
+      if (!NavigationManager.testKeyInCurrentScope(key)) return false;
       const [lessonLbl, stepLbl] = String(key || '').split('||');
       const run = Object.assign({ key, lesson: lessonLbl, step: stepLbl }, StorageManager.getRun() || {}, { key, phase: 'replay' });
       StorageManager.setRun(run);
-      const enElTest = () => lessonNum(NavigationManager.lessonLabel()) === lessonNum(lessonLbl) && stepNum(NavigationManager.stepLabel()) === stepNum(stepLbl);
+      const enElTest = () => NavigationManager.testKeyInCurrentScope(key) &&
+        lessonNum(NavigationManager.lessonLabel()) === lessonNum(lessonLbl) && stepNum(NavigationManager.stepLabel()) === stepNum(stepLbl);
       const intentos = [
         ['flechita <', () => this.prevArrow()],
         ['desplegables', () => this.reopenTest(lessonLbl, stepLbl)],
@@ -4198,13 +4300,23 @@
         PracticeSolver.isSequenceScreen() || PracticeSolver.isLegacyDDL() || PracticeSolver.isLegacyMCQ(), 4000, 250);
       const c = NavigationManager.counter();
       const idx = c ? c.i : 1;
-      const scr = (StorageManager.getAns2()[key] || {})[idx] || {};
+      // AJUSTADA v21.22: ansDe() (clave con unidad; si no hay, la vieja) + candado: lo de esta pantalla no se usa si su
+      // audio/foto es de otra pregunta (otra unidad del TOEIC Bridge). La pregunta igual se contesta (no queda en blanco)
+      // y el review vuelve a cosechar lo bueno con la clave nueva.
+      let { todas: todasTest, vieja } = this.ansDe(key);
+      let scr = todasTest[idx] || {};
       const out = { did: 'test_replay', idx: c && c.s };
+      if (scr.media && vieja && !mediaSig()) await waitFor(() => mediaSig(), 3000, 250);
+      if (vieja && NavigationManager.isToeicBridge() && !mediaSig()) {
+        todasTest = this.ansDe(key, false).todas;
+        scr = todasTest[idx] || {};
+      }
+      if (scr.media && this.mediaChoca(scr.media, mediaSig())) { log('🔒 Lo cosechado de la pregunta', idx, 'es de otro audio/foto (otra unidad): no se usa'); out.candado = true; scr = {}; }
       if (qv('label.prMCQ__answerLabel')) {
         // AJUSTADA v21.20: se pasa TODO lo cosechado del test + la huella del audio de esta pregunta (ver MCQSolver.respuestaDelTest).
         // Si lo cosechado trae audio, se espera un momento a que cargue el de ESTA pregunta (al pasar de pregunta el
         // reproductor tarda en cambiar): primero el que se cosechó en esta pantalla; si no llega, cualquiera.
-        const todas = StorageManager.getAns2()[key] || {};
+        const todas = todasTest;
         if (Object.values(todas).some(e => e && e.media)) {
           const esperado = scr.media || null;
           if (!(esperado && await waitFor(() => mediaSig() === esperado, 3000, 250))) await waitFor(() => mediaSig(), 1500, 250);
@@ -4363,6 +4475,11 @@
       await NavigationManager.handleModals();
       { const sw = await TestSweep.lessonStep(); if (sw) return sw; }   // NUEVO v20.8: barrido de tests
 
+      if (NavigationManager.isToeicBridge() && !TestSweep.unitNum() &&
+          (TestManager.isTestStart() || TestManager.isScore() || TestManager.isReview() || TestManager.inTest())) {
+        throw new Error('ED_TEST_UNIT_UNKNOWN: No pude identificar la unidad del test de TOEIC Bridge.');
+      }
+
       if (TestManager.isTestStart()) {
         const key = NavigationManager.testKey();
         // NUEVO v21.9 — corrida de Jose (01/11): tras rendirse con un test (97 % tras los reintentos), "voy a lo
@@ -4457,7 +4574,7 @@
 
       if (TestManager.isReview()) {
         const run = StorageManager.getRun();
-        const key = (run && run.key) ? run.key : NavigationManager.testKey();
+        const key = run?.key && NavigationManager.testKeyInCurrentScope(run.key) ? run.key : NavigationManager.testKey();
         return await TestManager.harvestReview(key);
       }
 

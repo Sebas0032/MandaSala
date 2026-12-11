@@ -33,6 +33,7 @@ class UnitTests {
 
   // En el Home. Devuelve una acción, o null si no hay Unit Tests que hacer (sigue el flujo de siempre).
   static async enHome(s, todos) {
+    if (NavigationManager.isToeicBridge()) return null;
     const ut = this.estado(s);
     if (!ut.actual) {
       const p = this.pendientes(ProgressMap.get(), ut.hechos, todos);

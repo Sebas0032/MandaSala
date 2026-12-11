@@ -88,10 +88,13 @@ class DnDSolver {
     const quiere = mp => mp.flatMap(e => (e.texts && e.texts.length ? e.texts : [e.text])).filter(Boolean).map(norm);
     const hay = new Set(qa('.dnditem', m.bank).map(e => norm(txt(e))));
     const q0 = quiere(mapping);
+    // AJUSTADA v21.22: TestManager.ansDe() = clave con unidad, o la vieja si no hay
     if (!q0.length || q0.some(t => hay.has(t))) return null;
-    let todas = {}; try { todas = (StorageManager.getAns2() || {})[NavigationManager.testKey()] || {}; } catch (e) {}
+    const media = mediaSig();
+    const incluirAnteriores = !!media || !NavigationManager.isToeicBridge();
+    const { todas } = TestManager.ansDe(NavigationManager.testKey(), incluirAnteriores);
     for (const [idx, e] of Object.entries(todas)) {
-      if (!e || !Array.isArray(e.dnd)) continue;
+      if (!e || !Array.isArray(e.dnd) || TestManager.mediaChoca(e.media, media)) continue;
       const q = quiere(e.dnd);
       if (q.length && q.every(t => hay.has(t))) { log('🧩 Las preguntas cambiaron de orden: uso lo cosechado de la pregunta', idx, 'que calza con estas fichas'); return e.dnd; }
     }

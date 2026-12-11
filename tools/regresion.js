@@ -823,7 +823,27 @@ const FIX = {
   toeicListenMovida: { html: LISTEN_HTML(1, false, 3), ls: LISTEN_LS(true), verificar: LISTEN_ELEGIDA },
   // review 4/5 con "Correct Answer": guarda la respuesta + el audio por pantalla y QUITA "Listen" del mapa global
   toeicListenCosecha: { html: LISTEN_HTML(4, true), ls: LISTEN_LS(false, 3),
-    verificar: w => { const a = JSON.parse(w.localStorage.getItem('ed:testAns:v2'))[LISTEN_KEY][4]; return JSON.stringify(a) + ' · global=' + (JSON.parse(w.localStorage.getItem('ed:answers:v1') || '{}').Listen || 'no'); } },
+    verificar: w => { const a = JSON.parse(w.localStorage.getItem('ed:testAns:v2'))[LISTEN_KEY + '||U2'][4]; return JSON.stringify(a) + ' · global=' + (JSON.parse(w.localStorage.getItem('ed:answers:v1') || '{}').Listen || 'no'); } },
+  // v21.22 — TOEIC Bridge: las 8 unidades repiten nombres de lección y step. La clave vieja (lección||step) mezclaba
+  // las unidades: el banco tenía lo de OTRA unidad (otros audios) y el bot lo ponía aquí (Rodrigo, 08/12/2026).
+  // Unidad 1, pregunta 1/5 (audio b3teakt01, correcta A); lo guardado es de otra unidad (audios b2loay0N, todo C).
+  // La v21.21 pone C; ahora el candado lo descarta (audio sin nada en común) y contesta sin usarlo (el review cosecha lo bueno).
+  bridgeOtraUnidad: { html: LISTEN_HTML(1, false).replace('Unit 2: Entertainment', 'Unit 1: Getting Started'),
+    ls: { 'ed:testKnown:v1': JSON.stringify([LISTEN_KEY]), 'ed:answers:v1': JSON.stringify({ Listen: 'C' }),
+      'ed:testAns:v2': JSON.stringify({ [LISTEN_KEY]: Object.fromEntries([1, 2, 3, 4, 5].map(k => [k, { mcq: [{ q: 'Listen', a: ['C'] }], media: `b2loay0${k}.mp3` }])) }) },
+    verificar: LISTEN_ELEGIDA },
+  // Igual, pero con un audio de instrucciones COMPARTIDO por todas las unidades (b2xxxt102.mp3 en TOEIC Bridge):
+  // tienen algo en común y aun así son preguntas distintas (ninguna contiene a la otra) → candado.
+  bridgeAudioCompartido: { html: LISTEN_HTML(1, false).replace('Unit 2: Entertainment', 'Unit 1: Getting Started') + '<audio src="https://x/media/instrucciones.mp3"></audio>',
+    ls: { 'ed:testKnown:v1': JSON.stringify([LISTEN_KEY]), 'ed:answers:v1': JSON.stringify({ Listen: 'C' }),
+      'ed:testAns:v2': JSON.stringify({ [LISTEN_KEY]: Object.fromEntries([1, 2, 3, 4, 5].map(k => [k, { mcq: [{ q: 'Listen', a: ['C'] }], media: `b2loay0${k}.mp3|instrucciones.mp3` }])) }) },
+    verificar: LISTEN_ELEGIDA },
+  // Unidad 2, pregunta 2/5 (correcta C): con la clave NUEVA (||U2) ya cosechada, manda esa aunque la vieja diga B.
+  bridgeClaveNueva: { html: LISTEN_HTML(2, false),
+    ls: { 'ed:testKnown:v1': JSON.stringify([LISTEN_KEY]), 'ed:answers:v1': JSON.stringify({ Listen: 'B' }),
+      'ed:testAns:v2': JSON.stringify({ [LISTEN_KEY]: Object.fromEntries([1, 2, 3, 4, 5].map(k => [k, { mcq: [{ q: 'Listen', a: ['B'] }], media: `b2loay0${k}.mp3` }])),
+        [LISTEN_KEY + '||U2']: Object.fromEntries(LISTEN_OK.map((a, k) => [k + 1, { mcq: [{ q: 'Listen', a: [a] }], media: `b3teakt0${k + 1}.mp3` }])) }) },
+    verificar: LISTEN_ELEGIDA },
   scoreGiveUp: { html: NAV.replace('STEP', 'Step 4: Test') + `<div class="TestResults">Your score 40%</div><a class="learning__testReviewLink">Review</a>`, steps: 4 },
 };
 const LS_REPLAY = { 'ed:testKnown:v1': JSON.stringify(['Lesson 1||Step 4: Test']),
@@ -856,7 +876,7 @@ async function run(code, fixture, ls, opts = {}) {
   let r; for (let i = 0; i < (opts.steps || 1); i++) { try { r = await w.__ed.step(); } catch (e) { r = 'ERR ' + e.message; } }
   const out = { kind, r: JSON.stringify(r), trace: trace.join(' | '), ls: w.localStorage.getItem('ed:testAns:v2') };
   // NUEVO v21.11: la pantalla puede comprobar algo más (p. ej. qué trae el reporte); solo si define verificar()
-  if (opts.verificar) { try { out.v = opts.verificar(w); } catch (e) { out.v = 'ERR ' + e.message; } }
+  if (opts.verificar) { try { out.v = await opts.verificar(w); } catch (e) { out.v = 'ERR ' + e.message; } }
   dom.window.close();
   return out;
 }
@@ -923,8 +943,50 @@ async function probarSelectorCursos() {
   assert.match(malMapa.v.estado.errorCurso, /distinto/);
   console.log('✓ selector: catálogo, TOEIC, avance por curso y parada si el curso no coincide');
 }
+async function probarTestsBridge() {
+  const curso = 'TOEIC Bridge® Official Learning and Preparation Course';
+  const html = '<div class="learning__dropDownList_courseName">' + curso + '</div>' +
+    LISTEN_HTML(1, false).replace('Step 3: Test', 'Step 3: TOEIC Bridge Quiz');
+  const instrumentado = CODE.replace(/\}\)\(\);\s*$/, 'window.comprobar = { NavigationManager, TestManager, TestSweep, ProgressMap, UnitTests };\n})();');
+  const out = await run(instrumentado, html, {}, {
+    async verificar(w) {
+      const { NavigationManager, TestManager, TestSweep, ProgressMap, UnitTests } = w.comprobar;
+      const unidad = w.document.querySelector('.learning__dropDownList_unitName');
+      unidad.textContent = 'Unit 3: Shopping';
+      const clave3 = NavigationManager.testKey();
+      const antiguas = TestManager.hasAnswers(clave3);
+      w.localStorage.setItem('ed:testAns:v2', JSON.stringify({ [clave3]: { 1: { mcq: [] } } }));
+      const mismaUnidad = TestManager.hasAnswers(clave3);
+      unidad.textContent = 'Unit 7: Travel';
+      const clave7 = NavigationManager.testKey();
+      const otraUnidad = TestManager.hasAnswers(clave7) || NavigationManager.testKeyInCurrentScope(clave3);
+      const estado = { active: true };
+      const verificacion = TestSweep.verificarTestsBridge(estado);
+      estado.mapaHecho = true;
+      const mapa = { widgets: { avg: 53 }, unidades: [{ n: 3, lecciones: [
+        { n: 2, nombre: 'Listening: Parts 1 and 2', test: 20 },
+        { n: 0, nombre: 'Unit Test', test: null, terminado: false }
+      ] }] };
+      ProgressMap.set(mapa);
+      const pendiente = TestSweep.verificarTestsBridge(estado);
+      mapa.widgets.avg = 100;
+      mapa.unidades[0].lecciones[0].test = 100;
+      ProgressMap.set(mapa);
+      const todosAl100 = TestSweep.verificarTestsBridge({ verificarTestsBridge: true, mapaHecho: true }) === null;
+      const quiz = TestManager.inTest();
+      const omiteExamen = (await UnitTests.enHome({}, true)) === null;
+      return { clavesDistintas: clave3 !== clave7, antiguas, mismaUnidad, otraUnidad,
+        verificacion: verificacion.did, pendiente: pendiente.did, todosAl100, quiz, omiteExamen, error: estado.errorCurso };
+    }
+  });
+  assert.deepEqual(out.v, { clavesDistintas: true, antiguas: false, mismaUnidad: true, otraUnidad: false,
+    verificacion: 'verificar_tests_bridge', pendiente: 'tests_bridge_pendientes', todosAl100: true, quiz: true, omiteExamen: true,
+    error: 'TOEIC Bridge: quedan tests sin 100 % (U3 L2 20%).' });
+  console.log('✓ TOEIC Bridge: aislamiento por unidad y verificación de notas pendientes');
+}
 (async () => {
   await probarSelectorCursos();
+  await probarTestsBridge();
   const actual = {};
   for (const [name, fx] of Object.entries(FIX)) actual[name] = typeof fx === 'string'
     ? await run(CODE, fx, name === 'replay' ? LS_REPLAY : null)

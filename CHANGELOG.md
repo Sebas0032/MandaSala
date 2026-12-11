@@ -1,5 +1,11 @@
 # Changelog
 
+## v21.22 — Quiz de TOEIC Bridge y selector de cursos
+
+- Reconoce «TOEIC Bridge Quiz» como un test de lección. Guarda sus registros por unidad y compara las huellas de audio e imagen antes de reutilizar respuestas.
+- Limita las vueltas del barrido y verifica las calificaciones de TOEIC Bridge en My Progress antes de dar el curso por terminado.
+- El selector de cursos por cuenta sigue disponible. Los Unit Tests externos de TOEIC Bridge quedan fuera de la automatización.
+
 ## v21.20 — test de TOEIC "Question-Response": cada pregunta su respuesta (40 % → 100 %)
 Tablero: Admin, Nini y Carlitos (TOEIC 2) quedaban con el test de **U2 L4 "Preparing for Part 2: Question-Response"
 en 40 %**, siempre en el mismo lugar. Lo vi en ED real el 16/11: ese test tiene 5 preguntas de audio y **las cinco se
